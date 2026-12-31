@@ -1,0 +1,28 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - name: Start a MongoDB replica set
+        run: |
+          docker run -d --name mongo --network host mongo:7 --replSet rs0 --bind_ip_all
+          timeout 60 bash -c 'until docker exec mongo mongosh --quiet --eval "try { rs.status().ok } catch (e) { rs.initiate({ _id: \"rs0\", members: [{ _id: 0, host: \"localhost:27017\" }] }).ok }"; do sleep 1; done'
+          timeout 60 bash -c 'until [ "$(docker exec mongo mongosh --quiet --eval "db.hello().isWritablePrimary")" = true ]; do sleep 1; done'
+      - run: npm test
+        env: { TEST_MONGO_SERVER: 'mongodb://localhost:27017/?replicaSet=rs0' }
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run build
