@@ -106,33 +106,69 @@ inventory.put('/products/:id', can('inventory.products'), async (req, res) => {
   res.json(product);
 });
 
+/** The products a stock list covers. `match` picks their stock rows; `filter` picks the products themselves. */
+async function stockScope(req) {
+  const match = isId(req.query.branch) ? { branch: new mongoose.Types.ObjectId(req.query.branch) } : {};
+  const filter = req.query.active === 'all' ? {} : { active: true };
+  if (isId(req.query.group)) filter.group = req.query.group;
+  const words = str(req.query.q).split(/\s+/).filter(Boolean);
+  // A word may also be part of the group's name.
+  const all = await Promise.all(words.slice(0, 8).map(async (w) => ({ $or: [searchFilter(w, ['name', 'description', 'code']), { group: { $in: await ProductGroup.distinct('_id', searchFilter(w, ['name'])) } }] })));
+  if (all.length) filter.$and = all;
+  if (filter.group || all.length) match.product = { $in: await Product.distinct('_id', filter) };
+  else if (filter.active) {   // the whole catalogue: naming the few inactive products is much shorter
+    const off = await Product.distinct('_id', { active: false });
+    if (off.length) match.product = { $nin: off };
+  }
+  return { match, filter };
+}
+/** The ids of one page of rows in product order. Only the products on the page are looked at closely, so it stays quick for a large stock. */
+async function pageByProduct(match, filter, way, skip, limit) {
+  const [products, counts] = await Promise.all([
+    Product.find(filter).sort({ name: way, description: way, _id: way }).select('_id').lean(),
+    Inventory.aggregate([{ $match: match }, { $group: { _id: '$product', n: { $sum: 1 } } }]),
+  ]);
+  const rows = new Map(counts.map((c) => [String(c._id), c.n]));
+  const wanted = [];
+  let passed = 0; let first = 0;
+  for (const { _id } of products) {
+    const n = rows.get(String(_id)) ?? 0;
+    if (n && passed + n > skip) { if (!wanted.length) first = passed; wanted.push(_id); }
+    passed += n;
+    if (passed >= skip + limit) break;
+  }
+  return { where: { ...match, product: { $in: wanted } }, order: new Map(wanted.map((id, i) => [String(id), i])), from: skip - first };
+}
 /** Stock rows with their product, for the pickers, View Stock and the dashboard search. Any role; cost is for admins only. */
 inventory.get('/stock', async (req, res) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 1), 200);
   const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-  const match = {};
-  if (isId(req.query.branch)) match.branch = new mongoose.Types.ObjectId(req.query.branch);
+  const skip = (page - 1) * limit;
+  const admin = isAdmin(req.staff);
+  const { match, filter } = await stockScope(req);
   const isLow = { $and: [{ $gt: ['$quantity', 0] }, { $lte: ['$quantity', '$reorderLevel'] }] };
-  const level = { out: { quantity: 0 }, low: { $expr: isLow }, in: { $expr: { $gt: ['$quantity', '$reorderLevel'] } } }[req.query.level] ?? {};
+  const level = { out: { quantity: 0 }, low: { $expr: isLow }, in: { $expr: { $gt: ['$quantity', '$reorderLevel'] } } }[req.query.level];
   const one = (cond) => ({ $sum: { $cond: [cond, 1, 0] } });
-  const after = { ...searchFilter(req.query.q, ['product.name', 'product.description', 'product.code', 'group.name']) };
-  if (req.query.active !== 'all') after['product.active'] = true;
-  if (isId(req.query.group)) after['product.group'] = new mongoose.Types.ObjectId(req.query.group);
-  const [result] = await Inventory.aggregate([
-    { $match: match },
-    { $lookup: { from: 'products', localField: 'product', foreignField: '_id', as: 'product' } }, { $unwind: '$product' },
-    { $lookup: { from: 'productgroups', localField: 'product.group', foreignField: '_id', as: 'group' } }, { $unwind: '$group' },
-    { $match: after },
-    { $lookup: { from: 'branches', localField: 'branch', foreignField: '_id', as: 'branch' } }, { $unwind: '$branch' },
-    { $facet: { items: [{ $match: level }, { $sort: sortFrom(req.query, ['product.name', 'quantity', 'sellPrice', ...(isAdmin(req.staff) ? ['costPrice'] : [])], { 'product.name': 1, 'product.description': 1, 'branch.name': 1, _id: 1 }) }, { $skip: (page - 1) * limit }, { $limit: limit }, { $project: {
-      product: { _id: 1, code: 1, name: 1, description: 1 }, group: { _id: 1, name: 1 }, branch: { _id: 1, name: 1 },
-      quantity: 1, reorderLevel: 1, sellPrice: 1, ...(isAdmin(req.staff) && { costPrice: 1 }),
-    } }], count: [{ $match: level }, { $count: 'n' }], stats: [{ $group: {
+  const rows = { ...match, ...level };
+  const find = (where) => Inventory.find(where).select(`product branch quantity reorderLevel sellPrice ${admin ? 'costPrice' : ''}`)
+    .populate([{ path: 'product', select: 'code name description group', populate: { path: 'group', select: 'name' } }, { path: 'branch', select: 'name' }]).lean();
+  const list = async () => {
+    const sort = sortFrom(req.query, ['product.name', 'quantity', 'sellPrice', ...(admin ? ['costPrice'] : [])], null);
+    if (sort && !sort['product.name']) return find(rows).sort(sort).skip(skip).limit(limit);
+    const { where, order, from } = await pageByProduct(rows, filter, sort?.['product.name'] ?? 1, skip, limit);
+    const at = (r) => order.get(String(r.product._id));
+    const name = (r) => r.branch.name;
+    return (await find(where)).sort((x, y) => at(x) - at(y) || (name(x) < name(y) ? -1 : name(x) > name(y) ? 1 : 0)).slice(from, from + limit);
+  };
+  const [items, [stats = { all: 0, low: 0, out: 0 }], total] = await Promise.all([
+    list(),
+    Inventory.aggregate([{ $match: match }, { $group: {
       _id: null, all: { $sum: 1 }, low: one(isLow), out: one({ $eq: ['$quantity', 0] }),
-      ...(isAdmin(req.staff) && { cost: { $sum: { $multiply: ['$quantity', '$costPrice'] } }, worth: { $sum: { $multiply: ['$quantity', '$sellPrice'] } } }),
-    } }] } },
+      ...(admin && { cost: { $sum: { $multiply: ['$quantity', '$costPrice'] } }, worth: { $sum: { $multiply: ['$quantity', '$sellPrice'] } } }),
+    } }]),
+    level ? Inventory.countDocuments(rows) : null,
   ]);
-  res.json({ items: result.items, total: result.count[0]?.n ?? 0, page, limit, stats: result.stats[0] ?? { all: 0, low: 0, out: 0 } });
+  res.json({ items: items.map(({ product: { group, ...product }, ...row }) => ({ ...row, product, group })), total: total ?? stats.all, page, limit, stats });
 });
 inventory.get('/stock/alerts', async (req, res) => {
   const [out, low] = await Promise.all([

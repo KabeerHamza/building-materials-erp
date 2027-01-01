@@ -4,7 +4,7 @@ import { bad, forbidden } from '../lib/errors.js';
 import { branchMatch, can, dayRange, isAdmin, searchFilter, sortFrom } from '../lib/http.js';
 import * as models from '../models/index.js';
 
-const { Customer, Inventory, Invoice, LedgerEntry, Payment, Product } = models;
+const { Customer, Inventory, Invoice, LedgerEntry, Payment, Product, ProductGroup } = models;
 export const reports = Router();
 const SALES = ['regular', 'walkin', 'partner'];
 const needRange = (req) => dayRange(req.query) ?? { $gte: dayOf(), $lte: dayOf() };
@@ -58,15 +58,20 @@ reports.get('/reports/sales-lines', can('audit.summary'), async (req, res) => {
   res.json({ items: result.items, total: result.count[0]?.n ?? 0, page, limit });
 });
 
+/** Adds up each product first, then puts the products in their groups here: a database join for every stock row is far slower. */
 reports.get('/reports/stock-worth', can('report.worth'), async (req, res) => {
-  res.json(await Inventory.aggregate([
-    { $match: branchMatch(req) },
-    { $lookup: { from: 'products', localField: 'product', foreignField: '_id', as: 'p' } }, { $unwind: '$p' },
-    { $lookup: { from: 'productgroups', localField: 'p.group', foreignField: '_id', as: 'g' } }, { $unwind: '$g' },
-    { $group: { _id: '$g._id', name: { $first: '$g.name' }, products: { $sum: 1 }, quantity: { $sum: '$quantity' },
-      cost: { $sum: { $multiply: ['$quantity', '$costPrice'] } }, worth: { $sum: { $multiply: ['$quantity', '$sellPrice'] } } } },
-    { $sort: { worth: -1, _id: 1 } },
-  ]));
+  const [stock, products, groups] = await Promise.all([
+    Inventory.aggregate([{ $match: branchMatch(req) }, { $group: { _id: '$product', products: { $sum: 1 }, quantity: { $sum: '$quantity' },
+      cost: { $sum: { $multiply: ['$quantity', '$costPrice'] } }, worth: { $sum: { $multiply: ['$quantity', '$sellPrice'] } } } }]),
+    Product.find().select('group').lean(), ProductGroup.find().select('name').lean(),
+  ]);
+  const groupOf = new Map(products.map((p) => [String(p._id), String(p.group)]));
+  const rows = new Map(groups.map((g) => [String(g._id), { _id: g._id, name: g.name, products: 0, quantity: 0, cost: 0, worth: 0 }]));
+  for (const s of stock) {
+    const row = rows.get(groupOf.get(String(s._id)));
+    if (row) for (const key of ['products', 'quantity', 'cost', 'worth']) row[key] += s[key];
+  }
+  res.json([...rows.values()].filter((r) => r.products).sort((a, b) => b.worth - a.worth));
 });
 
 /** Customers who had any transaction on the day, with what they were charged, what they paid and the closing balance. */

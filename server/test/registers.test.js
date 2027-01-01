@@ -165,3 +165,38 @@ test('one product group moves between storekeeper groups, and renaming keeps the
   expect((await put(`/api/product-groups/${group._id}/store-group`, { storeGroup: null })).body.storeGroup).toBeNull();
   expect((await put(`/api/product-groups/${group._id}/store-group`, { storeGroup: String(group.storeGroup) }, t.cashier)).status).toBe(403);
 });
+
+test('stock pages cover every row once, in order, and stock worth adds up', async () => {
+  const inactive = await t.m.Product.findOne({ name: { $ne: 'Brand new widget' } });
+  await inactive.updateOne({ active: false });
+  const live = await t.m.Product.find({ active: true }).populate('group').lean();
+  const byId = new Map(live.map((p) => [String(p._id), p]));
+  const rows = (await t.m.Inventory.find().lean()).filter((r) => byId.has(String(r.product)));
+  const pages = async (query, size) => {
+    const out = [];
+    for (let page = 1; ; page += 1) {
+      const { body } = await t.admin.get(`/api/stock?limit=${size}&page=${page}${query}`);
+      out.push(...body.items);
+      if (out.length >= body.total || !body.items.length) return { out, total: body.total };
+    }
+  };
+  const names = (list) => list.map((r) => r.product.name);
+  const all = await pages('', 47);
+  expect(all.total).toBe(rows.length);
+  expect(new Set(all.out.map((r) => r._id)).size).toBe(rows.length);
+  expect(names(all.out)).toEqual(names(all.out).toSorted());
+  expect(names((await pages('&sort=-product.name', 47)).out)).toEqual(names(all.out).toReversed());
+  const group = live[0].group;
+  const word = group.name.split(' ')[0];
+  const found = await pages(`&q=${encodeURIComponent(word)}`, 50);
+  expect(found.total).toBe(rows.filter((r) => { const p = byId.get(String(r.product)); return `${p.name}|${p.description}|${p.code}|${p.group.name}`.toLowerCase().includes(word.toLowerCase()); }).length);
+  expect((await pages(`&group=${group._id}`, 50)).out.every((r) => r.group._id === String(group._id))).toBe(true);
+  expect((await t.admin.get('/api/stock?q=no-such-thing')).body).toMatchObject({ items: [], total: 0, stats: { all: 0 } });
+
+  const worth = (await t.admin.get('/api/reports/stock-worth')).body;
+  const every = await t.m.Inventory.find().lean();
+  const sum = (list, f) => list.reduce((s, r) => s + f(r), 0);
+  expect(sum(worth, (r) => r.worth)).toBe(sum(every, (r) => r.quantity * r.sellPrice));
+  expect(sum(worth, (r) => r.cost)).toBe(sum(every, (r) => r.quantity * r.costPrice));
+  expect(worth.map((r) => r.worth)).toEqual(worth.map((r) => r.worth).toSorted((a, b) => b - a));
+});
