@@ -11,9 +11,13 @@ All names, products, phone numbers and figures in the demo are invented.
 | --- | --- |
 | ![Sign-in](docs/login.png) | ![Invoice](docs/invoice.png) |
 
+| Generate Invoice | Assign Role |
+| --- | --- |
+| ![Generate Invoice](docs/sale.png) | ![Assign Role](docs/roles.png) |
+
 ## What it does
 
-- **Sales**: account, walk-in and partner invoices, estimates, storekeeper copies, printing
+- **Sales**: account, walk-in and partner invoices, drafts, a preview before saving, estimates, storekeeper copies, printing
 - **Payments**: cash, transfer and POS, split payments, receipts, reversals
 - **Customers and partners**: running balances and a full ledger
 - **Inventory**: products, groups, supply batches, price updates, corrections, and a ledger of every stock movement
@@ -43,7 +47,7 @@ npm test
 ```
 
 The tests run the real API against temporary databases on your MongoDB and drop them afterwards. They cover double-clicked
-checkouts, rollback when one item is short, simultaneous payments, edits, cancellations and access rules. At the end they
+checkouts, rollback when one item is short, simultaneous payments, edits, cancellations, register totals and access rules. At the end they
 check that every balance equals its ledger and every stock figure equals its movements. CI runs them on a replica set.
 
 ## How it keeps the figures right

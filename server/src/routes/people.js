@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { bad, forbidden, notFound } from '../lib/errors.js';
-import { can, dayRange, paginate, parse, searchFilter, str, v, isId } from '../lib/http.js';
+import { can, dayRange, holdsAny, paginate, parse, searchFilter, str, v, isId } from '../lib/http.js';
 import { postEntry } from '../lib/ledger.js';
 import { codeNumber } from '../lib/numbers.js';
 import { debitPartner } from '../lib/sales.js';
@@ -27,8 +27,17 @@ people.get('/customers', async (req, res) => {   // every signed-in role needs t
   const type = str(req.query.type);
   const filter = { ...searchFilter(req.query.q, ['name', 'phone', 'code']), ...(['regular', 'partner'].includes(type) && { type }) };
   if (req.query.active === 'true') filter.active = true;
-  if (req.query.owing === 'true') filter.balance = { $lt: 0 };
-  res.json(await paginate(Customer, filter, req.query, { sort: { name: 1, _id: 1 } }));
+  if (req.query.balance === 'negative') filter.balance = { $lt: 0 };
+  if (req.query.balance === 'positive') filter.balance = { $gte: 0 };
+  res.json(await paginate(Customer, filter, req.query, { sort: { name: 1, _id: 1 }, sortable: ['name', 'phone', 'balance', 'createdAt'] }));
+});
+/** Totals for the cards above the customer and partner registers. */
+people.get('/customers/summary', async (req, res) => {
+  const type = req.query.type === 'partner' ? 'partner' : 'regular';
+  if (!holdsAny(req.staff, [`${type === 'partner' ? 'partner' : 'customer'}.list`, `${type === 'partner' ? 'partner' : 'customer'}.create`])) throw forbidden();
+  const rows = await Customer.aggregate([{ $match: { type } }, { $group: { _id: { $lt: ['$balance', 0] }, count: { $sum: 1 }, total: { $sum: '$balance' } } }]);
+  const of = (negative) => { const { count = 0, total = 0 } = rows.find((r) => r._id === negative) ?? {}; return { count, total }; };
+  res.json({ negative: of(true), positive: of(false) });
 });
 people.get('/customers/:id', async (req, res) => {
   const customer = await Customer.findById(req.params.id).lean();
@@ -111,9 +120,14 @@ async function staffTarget(req) {
   return target;
 }
 people.get('/staff', can('staff.manage'), async (req, res) => {
-  res.json(await paginate(Staff, searchFilter(req.query.q, ['name', 'username', 'code']), req.query, {
-    sort: { name: 1 }, populate: [{ path: 'role', select: 'name isSuper' }, { path: 'branch', select: 'name' }],
-  }));
+  const filter = searchFilter(req.query.q, ['name', 'username', 'code']);
+  if (['yes', 'no'].includes(req.query.active)) filter.active = req.query.active === 'yes';
+  if (isId(req.query.role)) filter.role = req.query.role;
+  const admins = await Role.find({ $or: [{ isAdmin: true }, { isSuper: true }] }).distinct('_id');
+  const [list, all, active, admin] = await Promise.all([paginate(Staff, filter, req.query, {
+    sort: { name: 1 }, sortable: ['name', 'username', 'phone'], populate: [{ path: 'role', select: 'name isSuper' }, { path: 'branch', select: 'name' }],
+  }), Staff.countDocuments(), Staff.countDocuments({ active: true }), Staff.countDocuments({ role: { $in: admins } })]);
+  res.json({ ...list, counts: { all, active, suspended: all - active, admin } });
 });
 people.post('/staff', can('staff.manage'), async (req, res) => {
   const { password, ...body } = parse(staffBody.extend({ password: passwordRule }), req.body);
@@ -139,9 +153,21 @@ people.post('/staff/:id/password', can('staff.manage'), async (req, res) => {
   res.json({ ok: true });
 });
 
-const roleBody = z.object({ name: v.name, isAdmin: z.boolean().default(false), permissions: z.array(z.enum(ALL_KEYS)).max(ALL_KEYS.length) });
+const roleBody = z.object({ name: v.name, isAdmin: z.boolean().default(false), permissions: z.array(z.enum(ALL_KEYS)).min(1, 'tick at least one menu.').max(ALL_KEYS.length) });
 const checkGrant = (req, body) => { if (!outranks(req.staff.role, { ...body, isSuper: false })) throw forbidden('You can only grant access that you hold yourself.'); };
-people.get('/roles', can('staff.manage', 'staff.roles'), async (req, res) => res.json({ roles: await Role.find().sort({ name: 1 }).lean(), permissions: PERMISSIONS }));
+/** Why this person may not change a role, or '' when they may. */
+function roleLock(req, role) {
+  if (role.isSuper) return 'Full access to every menu. It cannot be reduced.';
+  if (String(role._id) === String(req.staff.role._id)) return 'This is your own role. Ask another administrator to change it.';
+  return outranks(req.staff.role, role) ? '' : 'This role has more access than yours.';
+}
+people.get('/roles', can('staff.manage', 'staff.roles'), async (req, res) => {
+  const [roles, staff] = await Promise.all([
+    Role.find().sort({ isSuper: -1, isAdmin: -1, name: 1 }).lean(),
+    Staff.find({ active: true }).sort({ name: 1 }).select('name role branch').populate('branch', 'name').lean(),
+  ]);
+  res.json({ roles: roles.map((r) => ({ ...r, locked: roleLock(req, r) })), permissions: PERMISSIONS, staff });
+});
 people.post('/roles', can('staff.roles'), async (req, res) => {
   const body = parse(roleBody, req.body);
   checkGrant(req, body);

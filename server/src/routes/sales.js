@@ -2,14 +2,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { dayOf } from '../lib/dates.js';
 import { bad, conflict, forbidden, notFound } from '../lib/errors.js';
-import { adminOnly, branchScope, can, dayRange, isAdmin, isId, paginate, parse, searchFilter, str, v } from '../lib/http.js';
+import { adminOnly, branchScope, can, dayRange, holdsAny, isAdmin, isId, paginate, parse, searchFilter, str, v } from '../lib/http.js';
 import { addExpense, addPayment, cancelInvoice, cartKey, checkout, createDirect, editInvoice, reversePayment } from '../lib/sales.js';
-import { CartLine, Expense, Inventory, Invoice, Payment, Product } from '../models/index.js';
+import { CartLine, Customer, Expense, Inventory, Invoice, Payment, Product } from '../models/index.js';
 
 export const sales = Router();
 
-const holds = (req, key) => req.staff.role.isSuper || req.staff.role.permissions.includes(key);
-const need = (req, ...keys) => { if (!keys.some((k) => holds(req, k))) throw forbidden(); };
+const holds = (req, ...keys) => holdsAny(req.staff, keys);
+const need = (req, ...keys) => { if (!holds(req, ...keys)) throw forbidden(); };
 const CREATE = { regular: 'sales.create', walkin: 'sales.walkin', partner: 'partner.invoice', own: 'own.create', estimate: 'estimate.create' };
 const VIEW = {
   regular: ['sales.daily', 'report.invoices'], walkin: ['sales.daily', 'report.invoices'], partner: ['partner.daily', 'report.invoices'],
@@ -23,6 +23,16 @@ const readCart = (staff, c) => CartLine.find({ staff: staff._id, cart: cartKey(c
   .populate([{ path: 'product', select: 'name description code' }, { path: 'branch', select: 'name' }]).lean();
 
 sales.get('/cart', async (req, res) => res.json(await readCart(req.staff, parse(cartQuery, req.query))));
+/** Sales this staff member started today and has not finished. */
+sales.get('/cart/drafts', async (req, res) => {
+  const carts = await CartLine.aggregate([
+    { $match: { staff: req.staff._id, day: dayOf() } },
+    { $group: { _id: '$cart', lines: { $sum: 1 }, total: { $sum: { $multiply: ['$qty', '$price'] } }, at: { $max: '$createdAt' } } }, { $sort: { at: -1 } },
+  ]);
+  const split = carts.map(({ _id, ...c }) => { const [kind, customerId] = _id.split(':'); return { ...c, id: _id, kind, customerId }; });
+  const customers = await Customer.find({ _id: { $in: split.map((c) => c.customerId).filter(Boolean) } }).lean();
+  res.json(split.map(({ customerId, ...c }) => ({ ...c, customer: customers.find((x) => String(x._id) === customerId) ?? null })));
+});
 sales.post('/cart', async (req, res) => {
   const body = parse(z.object({ product: v.id, branch: v.id, qty: v.qty, price: v.money }), req.body);
   const c = parse(cartQuery, req.body);
@@ -47,9 +57,10 @@ sales.delete('/cart/:id', async (req, res) => {
   await CartLine.deleteOne({ _id: req.params.id, staff: req.staff._id });
   res.json({ ok: true });
 });
-/** Discards every open cart of this staff member, so products they left behind are free for others. */
+/** Empties one cart, or with no kind given every open cart of this staff member, so the products are free for others. */
 sales.delete('/cart', async (req, res) => {
-  const { deletedCount } = await CartLine.deleteMany({ staff: req.staff._id });
+  const one = req.query.kind && parse(cartQuery, req.query);
+  const { deletedCount } = await CartLine.deleteMany({ staff: req.staff._id, ...(one && { cart: cartKey(one.kind, one.customerId) }) });
   res.json({ removed: deletedCount });
 });
 
@@ -76,14 +87,22 @@ sales.get('/invoices', async (req, res) => {
   const filter = { ...branchScope(req), kind: { $in: kinds }, ...searchFilter(req.query.q, ['number', 'customerName']) };
   const range = dayRange(req.query);
   if (range) filter.day = range;
-  if (['active', 'cancelled'].includes(req.query.status)) filter.status = req.query.status;
   if (isId(req.query.customer)) filter.customer = req.query.customer;
-  const [list, sum] = await Promise.all([
-    paginate(Invoice, filter, req.query, { select: '-lines -edits', populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
-    Invoice.aggregate([{ $match: castIds({ ...filter, status: filter.status ?? 'active' }) }, { $group: { _id: null, total: { $sum: '$total' } } }]),
+  const all = { ...filter };
+  if (['active', 'cancelled'].includes(req.query.status)) filter.status = req.query.status;
+  const [list, sums, expenses] = await Promise.all([
+    paginate(Invoice, filter, req.query, { sortable: ['number', 'customerName', 'day', 'total'], select: '-lines -edits', populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
+    Invoice.aggregate([{ $match: castIds(all) }, { $group: { _id: '$status', total: { $sum: '$total' }, count: { $sum: 1 } } }]),
+    spent(req, range),
   ]);
-  res.json({ ...list, sum: sum[0]?.total ?? 0 });
+  const of = (status) => { const { total = 0, count = 0 } = sums.find((s) => s._id === status) ?? {}; return { total, count }; };
+  res.json({ ...list, sum: of(filter.status ?? 'active').total, active: of('active'), cancelled: of('cancelled'), expenses });
 });
+/** Money spent in the same dates and branches, for the cards above a register. */
+async function spent(req, range) {
+  const [row] = await Expense.aggregate([{ $match: castIds({ ...branchScope(req), ...(range && { day: range }) }) }, { $group: { _id: null, total: { $sum: '$amount' } } }]);
+  return row?.total ?? 0;
+}
 sales.get('/invoices/:id', async (req, res) => {
   const invoice = await Invoice.findById(req.params.id).populate([
     { path: 'staff', select: 'name' }, { path: 'branch', select: 'name address state' }, { path: 'cancellation.by', select: 'name' }, { path: 'edits.by', select: 'name' },
@@ -108,18 +127,29 @@ sales.post('/payments', can('payment.create', 'partner.pay'), async (req, res) =
   const body = parse(z.object({ customerId: v.id, amount: v.money, method: v.method, bank: v.text }), req.body);
   res.status(201).json(await addPayment(req.staff, body, (type) => holds(req, type === 'partner' ? 'partner.pay' : 'payment.create')));
 });
-sales.get('/payments', can('payment.list', 'payment.daily', 'partner.pay'), async (req, res) => {
-  const filter = { ...branchScope(req), ...searchFilter(req.query.q, ['number', 'customerName', 'invoiceNumber']) };
-  const range = dayRange(req.query);
-  if (range) filter.day = range;
-  if (['Cash', 'Transfer', 'POS'].includes(req.query.method)) filter.method = req.query.method;
-  if (['regular', 'partner', 'walkin'].includes(req.query.type)) filter.customerType = req.query.type;
-  if (!holds(req, 'payment.list') && !holds(req, 'payment.daily')) filter.customerType = 'partner';
-  const [list, sums] = await Promise.all([
-    paginate(Payment, filter, req.query, { populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
-    Payment.aggregate([{ $match: castIds({ ...filter, status: 'active' }) }, { $group: { _id: '$method', total: { $sum: '$amount' } } }]),
+const PAYMENT_TYPES = ['regular', 'partner', 'walkin'];
+const TAB = { cash: { method: 'Cash', status: 'active' }, bank: { method: { $in: ['Transfer', 'POS'] }, status: 'active' }, reversed: { status: 'reversed' } };
+sales.get('/payments', can('payment.list', 'payment.daily', 'payment.create', 'partner.pay'), async (req, res) => {
+  // Someone who can only record payments sees today's, of the kind they may record.
+  const full = holds(req, 'payment.list', 'payment.daily');
+  const open = PAYMENT_TYPES.filter((t) => full || holds(req, t === 'partner' ? 'partner.pay' : 'payment.create'));
+  const asked = str(req.query.type).split(',').filter((t) => PAYMENT_TYPES.includes(t));
+  const range = full ? dayRange(req.query) : { $gte: dayOf(), $lte: dayOf() };
+  const all = { ...branchScope(req), ...(range && { day: range }), customerType: { $in: asked.length ? asked.filter((t) => open.includes(t)) : open } };
+  const filter = { ...all, ...searchFilter(req.query.q, ['number', 'customerName', 'invoiceNumber', 'bank']), ...TAB[req.query.tab] };
+  const [list, groups, accounts, expenses] = await Promise.all([
+    paginate(Payment, filter, req.query, { sortable: ['number', 'customerName', 'amount', 'bank', 'createdAt'], populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
+    Payment.aggregate([{ $match: castIds(all) }, { $group: { _id: { method: '$method', status: '$status' }, total: { $sum: '$amount' }, count: { $sum: 1 } } }]),
+    Payment.distinct('customer', { ...all, status: 'active' }),
+    spent(req, range),
   ]);
-  res.json({ ...list, sums: Object.fromEntries(sums.map((s) => [s._id, s.total])) });
+  const active = groups.filter((g) => g._id.status === 'active');
+  const count = (rows) => rows.reduce((sum, g) => sum + g.count, 0);
+  const cash = count(active.filter((g) => g._id.method === 'Cash'));
+  res.json({
+    ...list, sums: Object.fromEntries(active.map((g) => [g._id.method, g.total])), expenses, accounts: accounts.filter(Boolean).length,
+    counts: { all: count(groups), cash, bank: count(active) - cash, reversed: count(groups) - count(active) },
+  });
 });
 sales.get('/payments/:id', can('payment.list', 'payment.daily', 'payment.create', 'partner.pay'), async (req, res) => {
   const payment = await Payment.findById(req.params.id).populate([{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name address state' }, { path: 'customer', select: 'code phone' }]).lean();
@@ -143,11 +173,14 @@ sales.get('/expenses', async (req, res) => {
   const filter = { ...branchScope(req), type: { $in: types }, ...searchFilter(req.query.q, ['number', 'payee', 'description']) };
   const range = dayRange(req.query);
   if (range) filter.day = range;
-  const [list, sum] = await Promise.all([
-    paginate(Expense, filter, req.query, { populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
+  const day = dayOf();
+  const since = (from) => Expense.aggregate([{ $match: castIds({ ...branchScope(req), type: { $in: types }, day: { $gte: from, $lte: day } }) }, { $group: { _id: null, total: { $sum: '$amount' } } }]);
+  const [list, sum, today, month] = await Promise.all([
+    paginate(Expense, filter, req.query, { sortable: ['number', 'day', 'payee', 'description', 'amount'], populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
     Expense.aggregate([{ $match: castIds(filter) }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+    since(day), since(`${day.slice(0, 8)}01`),
   ]);
-  res.json({ ...list, sum: sum[0]?.total ?? 0 });
+  res.json({ ...list, sum: sum[0]?.total ?? 0, today: today[0]?.total ?? 0, month: month[0]?.total ?? 0 });
 });
 
 /** find() converts id strings by itself; aggregate() does not. */

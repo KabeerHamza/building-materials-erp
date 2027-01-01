@@ -1,132 +1,36 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Printer, Trash2 } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
-import { Alert, Badge, Balance, BranchSelect, Button, Card, CustomerPicker, DateRange, Dialog, Field, ListTable, MoneyField, Page, readMoney, ReasonDialog, SearchBox, StockPicker, Table, Two, useList, useSave, useSearch } from '../components/ui.jsx';
-import { api, query } from '../lib/api.js';
+import { useQuery } from '@tanstack/react-query';
+import { Printer, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router';
+import { Alert, Badge, Balance, BranchSelect, Button, Card, DateRange, Dialog, Field, ListTable, MoneyField, Page, readMoney, ReasonDialog, Register, Stats, StockPicker, Table, Two, useList, useSave, useSearch } from '../components/ui.jsx';
+import { api } from '../lib/api.js';
 import { COMPANY, dayText, fromKobo, inWords, naira, num, timeText, today } from '../lib/format.js';
 import { useSession } from '../lib/session.jsx';
 
-const KINDS = {
-  regular: { area: 'Sales', title: 'Generate Invoice', intro: 'Sell on a customer account. Products stay reserved for you until you check out.', button: 'Check out', cart: true, account: 'regular', pays: true },
-  walkin: { area: 'Sales', title: 'Walk-In Customer', intro: 'A sale paid in full now. No account is needed.', button: 'Check out', cart: true, pays: true },
-  partner: { area: 'Partner', title: 'Partner Invoice', intro: 'Sell on a partner account.', button: 'Check out', cart: true, account: 'partner', pays: true },
-  own: { area: 'My Invoice', title: 'Own Invoice', intro: 'Goods taken from a partner. Their account is credited and your stock is not touched.', button: 'Save own invoice', account: 'partner' },
-  estimate: { area: 'Estimate', title: 'Cost Estimate', intro: 'A price quotation. It changes no stock and no balance.', button: 'Save estimate' },
-};
 export const KIND_NAMES = { regular: 'Regular', walkin: 'Walk-in', partner: 'Partner', own: 'Own invoice', estimate: 'Estimate' };
-const stockName = (s) => `${s.product.name} ${s.product.description}`.trim();
-
-function LineForm({ onAdd, busy }) {
-  const [item, setItem] = useState(null);
-  const [qty, setQty] = useState('');
-  const [price, setPrice] = useState('');
-  const qtyRef = useRef(null);
-  const pick = (s) => { setItem(s); setPrice(fromKobo(s.sellPrice)); setQty(''); setTimeout(() => qtyRef.current?.querySelector('input')?.focus()); };
-  const submit = async (e) => {
-    e.preventDefault();
-    if (item && await onAdd({ item, qty: Number(qty), price: readMoney(price) })) { setItem(null); setQty(''); setPrice(''); }
-  };
-  return (
-    <form className="line-form" onSubmit={submit}>
-      <StockPicker onPick={pick} value={item && `${stockName(item)} (${item.branch.name})`} />
-      <div ref={qtyRef}><Field label="Quantity" type="number" min="1" step="1" required value={qty} onChange={(e) => setQty(e.target.value)} hint={item ? `${num(item.quantity)} in stock` : undefined} /></div>
-      <MoneyField label="Price (₦)" required value={price} onChange={setPrice} />
-      <Button type="submit" tone="plain" busy={busy} disabled={!item}><Plus size={16} /> Add</Button>
-    </form>
-  );
-}
-
-export function InvoiceBuilder({ kind }) {
-  const K = KINDS[kind];
-  const navigate = useNavigate();
-  const cache = useQueryClient();
-  const [customer, setCustomer] = useState(null);
-  const [draft, setDraft] = useState([]);   // lines of estimates and own invoices; sales use the cart on the server
-  const [who, setWho] = useState({ customerName: '', customerPhone: '' });
-  const [pay, setPay] = useState({ Cash: '', Transfer: '', POS: '' });
-  const [notes, setNotes] = useState({ receivedBy: '', note: '', staffNote: '' });
-  const { busy, error, save, fail } = useSave();
-
-  const target = { kind, customerId: customer?._id };
-  const cartKey = ['/cart', kind, customer?._id];
-  const ready = !K.account || customer;
-  const cart = useQuery({ queryKey: cartKey, queryFn: () => api(`/cart${query(target)}`), enabled: Boolean(K.cart && ready) });
-  const lines = K.cart ? (ready && cart.data) || [] : draft;
-  const total = lines.reduce((sum, l) => sum + l.qty * l.price, 0);
-  const paid = Object.values(pay).reduce((sum, v) => sum + readMoney(v), 0);
-
-  const add = ({ item, qty, price }) => {
-    if (!ready) { fail(`Select a ${K.account === 'partner' ? 'partner' : 'customer'} first.`); return false; }
-    const line = { product: item.product._id, branch: item.branch._id, qty, price };
-    if (K.cart) return save(async () => { cache.setQueryData(cartKey, await api('/cart', { method: 'POST', body: { ...target, ...line } })); });
-    if (draft.some((l) => l._id === item._id)) { fail('This product is already on the list.'); return false; }
-    fail('');
-    setDraft([...draft, { _id: item._id, product: item.product, branch: item.branch, qty, price }]);
-    return true;
-  };
-  const remove = (l) => (K.cart ? save(() => api(`/cart/${l._id}`, { method: 'DELETE' })) : setDraft(draft.filter((x) => x !== l)));
-  const finish = async () => {
-    const payments = K.pays ? Object.entries(pay).map(([method, v]) => ({ method, amount: readMoney(v) })).filter((p) => p.amount > 0) : [];
-    const body = { ...target, ...notes, payments, ...(!K.account && who), ...(!K.cart && { lines: draft.map((l) => ({ product: l.product._id, branch: l.branch._id, qty: l.qty, price: l.price })) }) };
-    const invoice = await save(() => api('/invoices', { method: 'POST', body }));
-    if (invoice) navigate(`/invoices/${invoice._id}`);
-  };
-
-  return (
-    <Page area={K.area} title={K.title} intro={K.intro} actions={K.cart && <Button tone="plain" title="Frees every product you have reserved, for all customers" onClick={() => save(() => api('/cart', { method: 'DELETE' }))}>Clear my open carts</Button>}>
-      <Alert>{error}</Alert>
-      <div className="split">
-        <div>
-          <Card title="Products">
-            {K.account
-              ? <div className="chosen"><CustomerPicker type={K.account} value={customer} onPick={setCustomer} />{customer && <p>{customer.code} · {customer.phone} · Balance <Balance value={customer.balance} /></p>}</div>
-              : <div className="form"><Field label="Customer name" maxLength={100} placeholder="Walk-in customer" value={who.customerName} onChange={(e) => setWho({ ...who, customerName: e.target.value })} /><Field label="Phone" maxLength={30} value={who.customerPhone} onChange={(e) => setWho({ ...who, customerPhone: e.target.value })} /></div>}
-            <LineForm onAdd={add} busy={busy} />
-            <Table rows={lines} empty="No products added yet." columns={[
-              { label: 'Product', render: (l) => <Two top={stockName(l)} sub={l.branch.name} /> }, { label: 'Qty', num: true, render: (l) => num(l.qty) },
-              { label: 'Price', num: true, render: (l) => naira(l.price) }, { label: 'Amount', num: true, render: (l) => naira(l.qty * l.price) },
-              { key: 'Remove', label: '', render: (l) => <button type="button" className="icon-btn is-danger" aria-label={`Remove ${stockName(l)}`} disabled={busy} onClick={() => remove(l)}><Trash2 size={16} /></button> },
-            ]} />
-          </Card>
-        </div>
-        <Card title="Summary" className="summary">
-          <div className="grand"><span>Total</span><strong>{naira(total)}</strong></div>
-          {K.pays && <>
-            {Object.keys(pay).map((m) => <div className="pay-row" key={m}><MoneyField label={`${m} (₦)`} value={pay[m]} onChange={(v) => setPay({ ...pay, [m]: v })} /><button type="button" className="chip" onClick={() => setPay({ Cash: '', Transfer: '', POS: '', [m]: fromKobo(total) })}>All</button></div>)}
-            <p className="sum-row"><span>Paid now</span><b>{naira(paid)}</b></p>
-            <p className="sum-row"><span>{paid > total ? 'Too much by' : 'Left to pay'}</span><b className={paid !== total ? 'owing' : ''}>{naira(Math.abs(total - paid))}</b></p>
-            <Field label="Goods received by" maxLength={120} value={notes.receivedBy} onChange={(e) => setNotes({ ...notes, receivedBy: e.target.value })} />
-          </>}
-          <Field label="Note (printed)" maxLength={255} value={notes.note} onChange={(e) => setNotes({ ...notes, note: e.target.value })} />
-          <Field label="Staff note (not printed)" maxLength={255} value={notes.staffNote} onChange={(e) => setNotes({ ...notes, staffNote: e.target.value })} />
-          <Button busy={busy} disabled={!lines.length || !ready || (kind === 'walkin' && paid !== total)} onClick={finish}>{K.button}</Button>
-        </Card>
-      </div>
-    </Page>
-  );
-}
-
 export function InvoiceList({ kinds, area, title, daily }) {
   const { user } = useSession();
-  const { text, setText, q } = useSearch();
+  const search = useSearch();
   const [range, setRange] = useState(() => (daily ? { from: today(), to: today() } : { from: `${today().slice(0, 8)}01`, to: today() }));
   const [status, setStatus] = useState('');
   const [branch, setBranch] = useState('');
-  const list = useList('/invoices', { kind: kinds, q, status, branch, ...range });
+  const list = useList('/invoices', { kind: kinds, q: search.q, status, branch, ...range });
+  const { active = {}, cancelled = {}, expenses = 0 } = list.data ?? {};
   const many = kinds.includes(',');
+  const estimate = kinds === 'estimate';
+  const count = (n) => `${num(n)} ${n === 1 ? 'record' : 'records'}`;
   return (
-    <Page area={area} title={title} intro={list.data && `Total of active records: ${naira(list.data.sum)}`}>
-      <Card>
-        <div className="toolbar"><SearchBox value={text} onChange={setText} placeholder="Invoice number or customer" />
-          <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Any status</option><option value="active">Active</option><option value="cancelled">Cancelled</option></select>
-          {user.isAdmin && <BranchSelect value={branch} onChange={setBranch} />}<DateRange {...range} onChange={setRange} /></div>
+    <Page area={area} title={title} pill={daily && range.from === today() && range.to === today() && 'Today'} intro={estimate ? 'Price lists given to customers. They change no stock and no balance.' : 'Open a number to print it, see its history, or correct it.'}>
+      <Stats items={estimate ? [['Estimates', num(active.count), 'In these dates'], ['Total value', naira(active.total), 'Not counted as sales', true]] : [
+        ['Active sales', naira(active.total), count(active.count)], ['Expenses incurred', naira(expenses), 'Spent in the same dates'], ['Cancelled', naira(cancelled.total), count(cancelled.count)], ['Net total', naira((active.total ?? 0) - expenses), 'Sales less expenses', true]]} />
+      <Register tab={status} onTab={setStatus} tabs={estimate ? null : [['', 'All', (active.count ?? 0) + (cancelled.count ?? 0)], ['active', 'Active', active.count], ['cancelled', 'Cancelled', cancelled.count]]} search={search} placeholder="Search invoice number or customer..."
+        filters={<>{user.isAdmin && <BranchSelect value={branch} onChange={setBranch} />}<DateRange {...range} onChange={setRange} /></>}>
         <ListTable list={list} empty="No invoices for these dates." rowClass={(r) => (r.status === 'cancelled' ? 'is-cancelled' : '')} columns={[
-          { label: 'Invoice', render: (r) => <Link to={`/invoices/${r._id}`}><b>{r.number}</b></Link> }, { label: 'Customer', render: (r) => <Two top={r.customerName} sub={many ? KIND_NAMES[r.kind] : r.customerPhone} /> },
-          { label: 'Date', render: (r) => <Two top={dayText(r.day)} sub={timeText(r.createdAt)} /> }, { label: 'Staff', render: (r) => <Two top={r.staff?.name} sub={r.branch?.name} /> },
-          { label: 'Total', num: true, render: (r) => naira(r.total) }, { label: 'Status', render: (r) => (r.status === 'active' ? <Badge>Active</Badge> : <Badge tone="off">Cancelled</Badge>) },
+          { label: 'Invoice', sort: 'number', render: (r) => <Link className="pill-link" to={`/invoices/${r._id}`}><Printer size={14} /> {r.number}</Link> }, { label: 'Customer', sort: 'customerName', render: (r) => <Two top={r.customerName} sub={many ? KIND_NAMES[r.kind] : r.customerPhone} /> },
+          { label: 'Amount', sort: 'total', num: true, render: (r) => <b>{naira(r.total)}</b> }, { label: 'Date', sort: 'day', render: (r) => <Two top={dayText(r.day)} sub={timeText(r.createdAt)} /> }, { label: 'Prepared by', render: (r) => <Two top={r.staff?.name} sub={r.branch?.name} /> },
+          { label: 'Status', render: (r) => (r.status === 'active' ? <Badge>Active</Badge> : <Badge tone="off">Cancelled</Badge>) },
         ]} />
-      </Card>
+      </Register>
     </Page>
   );
 }
@@ -176,7 +80,8 @@ export function InvoiceView() {
   const { id } = useParams();
   const { user } = useSession();
   const [open, setOpen] = useState('');
-  const [copy, setCopy] = useState('customer');
+  const [params] = useSearchParams();
+  const [copy, setCopy] = useState(params.get('copy') === 'store' ? 'store' : 'customer');
   const { data: inv, error } = useQuery({ queryKey: ['/invoices', id], queryFn: () => api(`/invoices/${id}`) });
   const { data: groups } = useQuery({ queryKey: ['/product-groups'], queryFn: () => api('/product-groups'), enabled: copy === 'store' });
   if (error) return <Page area="Invoice" title="Invoice"><Alert>{error.message}</Alert></Page>;

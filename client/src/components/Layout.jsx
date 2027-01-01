@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { BadgeDollarSign, BarChart3, Bell, Boxes, Calculator, ChevronDown, ClipboardCheck, Clock, FileText, Handshake, Home, KeyRound, LogOut, Menu, Settings, ShoppingCart, UserCog, Users, Wallet } from 'lucide-react';
+import { Bell, ChevronDown, Clock, Home, KeyRound, LogOut, Menu } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { api } from '../lib/api.js';
 import { COMPANY, num } from '../lib/format.js';
 import { useIdleLogout, useSession } from '../lib/session.jsx';
+import { MENU_ICONS } from './icons.js';
 import { Alert, Button, Dialog, Field, useSave } from './ui.jsx';
 
-const ICONS = { Sales: ShoppingCart, Estimate: Calculator, Payment: BadgeDollarSign, Customer: Users, Inventory: Boxes, Partner: Handshake, 'My Invoice': FileText, Expenditure: Wallet, Report: BarChart3, Audit: ClipboardCheck, Staff: UserCog, Settings };
 const initial = (name) => name.trim()[0]?.toUpperCase();
 
 function IdleChip({ onIdle }) {
@@ -54,7 +54,7 @@ export default function Layout({ children }) {
           <h2>Workspace</h2>
           <NavLink to="/" end className="top-link"><Home size={17} /> Dashboard</NavLink>
           {sections.map(([name, items]) => {
-            const Icon = ICONS[name];
+            const Icon = MENU_ICONS[name];
             const isOpen = expanded === name;
             return (
               <div key={name} className={isOpen ? 'section is-open' : 'section'}>

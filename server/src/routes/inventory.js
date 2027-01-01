@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import { bad, notFound } from '../lib/errors.js';
-import { adminOnly, branchScope, can, dayRange, isAdmin, isId, paginate, parse, searchFilter, v } from '../lib/http.js';
+import { adminOnly, branchScope, can, dayRange, isAdmin, isId, paginate, parse, searchFilter, sortFrom, v } from '../lib/http.js';
 import { dayOf } from '../lib/dates.js';
 import { codeNumber, dailyNumber } from '../lib/numbers.js';
 import { moveStock } from '../lib/stock.js';
@@ -79,9 +79,9 @@ inventory.get('/stock', async (req, res) => {
   const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
   const match = {};
   if (isId(req.query.branch)) match.branch = new mongoose.Types.ObjectId(req.query.branch);
-  const level = req.query.level;
-  if (level === 'out') match.quantity = 0;
-  if (level === 'low') match.$expr = { $and: [{ $gt: ['$quantity', 0] }, { $lte: ['$quantity', '$reorderLevel'] }] };
+  const isLow = { $and: [{ $gt: ['$quantity', 0] }, { $lte: ['$quantity', '$reorderLevel'] }] };
+  const level = { out: { quantity: 0 }, low: { $expr: isLow }, in: { $expr: { $gt: ['$quantity', '$reorderLevel'] } } }[req.query.level] ?? {};
+  const one = (cond) => ({ $sum: { $cond: [cond, 1, 0] } });
   const after = { ...searchFilter(req.query.q, ['product.name', 'product.description', 'product.code', 'group.name']) };
   if (req.query.active !== 'all') after['product.active'] = true;
   if (isId(req.query.group)) after['product.group'] = new mongoose.Types.ObjectId(req.query.group);
@@ -91,13 +91,15 @@ inventory.get('/stock', async (req, res) => {
     { $lookup: { from: 'productgroups', localField: 'product.group', foreignField: '_id', as: 'group' } }, { $unwind: '$group' },
     { $match: after },
     { $lookup: { from: 'branches', localField: 'branch', foreignField: '_id', as: 'branch' } }, { $unwind: '$branch' },
-    { $sort: { 'product.name': 1, 'product.description': 1, 'branch.name': 1, _id: 1 } },
-    { $facet: { items: [{ $skip: (page - 1) * limit }, { $limit: limit }, { $project: {
+    { $facet: { items: [{ $match: level }, { $sort: sortFrom(req.query, ['product.name', 'quantity', 'sellPrice', ...(isAdmin(req.staff) ? ['costPrice'] : [])], { 'product.name': 1, 'product.description': 1, 'branch.name': 1, _id: 1 }) }, { $skip: (page - 1) * limit }, { $limit: limit }, { $project: {
       product: { _id: 1, code: 1, name: 1, description: 1 }, group: { _id: 1, name: 1 }, branch: { _id: 1, name: 1 },
       quantity: 1, reorderLevel: 1, sellPrice: 1, ...(isAdmin(req.staff) && { costPrice: 1 }),
-    } }], count: [{ $count: 'n' }] } },
+    } }], count: [{ $match: level }, { $count: 'n' }], stats: [{ $group: {
+      _id: null, all: { $sum: 1 }, low: one(isLow), out: one({ $eq: ['$quantity', 0] }),
+      ...(isAdmin(req.staff) && { cost: { $sum: { $multiply: ['$quantity', '$costPrice'] } }, worth: { $sum: { $multiply: ['$quantity', '$sellPrice'] } } }),
+    } }] } },
   ]);
-  res.json({ items: result.items, total: result.count[0]?.n ?? 0, page, limit });
+  res.json({ items: result.items, total: result.count[0]?.n ?? 0, page, limit, stats: result.stats[0] ?? { all: 0, low: 0, out: 0 } });
 });
 inventory.get('/stock/alerts', async (req, res) => {
   const [out, low] = await Promise.all([

@@ -21,11 +21,17 @@ export function dayRange(query) {
   return { ...(ok(from) && { $gte: from }), ...(ok(to) && { $lte: to }) };
 }
 
-export async function paginate(Model, filter, query, { sort = { _id: -1 }, populate = [], select } = {}) {
+/** Turns ?sort=-name into a MongoDB sort, for the listed fields only. */
+export function sortFrom(query, allowed = [], fallback = { _id: -1 }) {
+  const [, minus, field] = /^(-?)([\w.]+)$/.exec(str(query.sort)) ?? [];
+  return allowed.includes(field) ? { [field]: minus ? -1 : 1, _id: -1 } : fallback;
+}
+
+export async function paginate(Model, filter, query, { sort = { _id: -1 }, sortable = [], populate = [], select } = {}) {
   const limit = Math.min(Math.max(parseInt(query.limit, 10) || 25, 1), 200);
   const page = Math.max(parseInt(query.page, 10) || 1, 1);
   const [items, total] = await Promise.all([
-    Model.find(filter).sort(sort).skip((page - 1) * limit).limit(limit).populate(populate).select(select ?? '').lean(),
+    Model.find(filter).sort(sortFrom(query, sortable, sort)).skip((page - 1) * limit).limit(limit).populate(populate).select(select ?? '').lean(),
     Model.countDocuments(filter),
   ]);
   return { items, total, page, limit };
@@ -33,9 +39,10 @@ export async function paginate(Model, filter, query, { sort = { _id: -1 }, popul
 
 export const parse = (schema, body) => schema.parse(body ?? {});
 
+export const holdsAny = (staff, keys) => staff.role.isSuper || keys.some((k) => staff.role.permissions.includes(k));
 /** At least one of these permissions is needed. */
 export const can = (...keys) => (req, res, next) => {
-  if (req.staff.role.isSuper || keys.some((k) => req.staff.role.permissions.includes(k))) return next();
+  if (holdsAny(req.staff, keys)) return next();
   throw forbidden();
 };
 export const adminOnly = (req, res, next) => {

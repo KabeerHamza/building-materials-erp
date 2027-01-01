@@ -1,5 +1,6 @@
 /** Amounts travel as whole kobo and are only turned into naira for display. */
 export const COMPANY = { name: 'Ridgeline Building Supplies', tagline: 'Pipes, tiles, paint, roofing and everything between', phone: '0800 000 0000' };
+export const BANKS = ['Access Bank', 'Ecobank', 'Fidelity Bank', 'First Bank', 'GTBank', 'Jaiz Bank', 'Keystone Bank', 'Sterling Bank', 'UBA', 'Union Bank', 'Unity Bank', 'Zenith Bank'];
 const TZ = 'Africa/Lagos';
 const amount = new Intl.NumberFormat('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const whole = new Intl.NumberFormat('en-NG', { maximumFractionDigits: 2 });

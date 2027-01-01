@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { Trash2 } from 'lucide-react';
+import { Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { Alert, Badge, BranchSelect, Button, Card, DateRange, Dialog, Field, ListTable, MoneyField, Page, Picker, readMoney, SearchBox, Table, Two, useBranches, useList, useSave, useSearch } from '../components/ui.jsx';
+import { Alert, Badge, BranchSelect, Button, Card, DateRange, Dialog, Field, ListTable, MoneyField, Page, Picker, readMoney, Register, SearchBox, Stats, Table, Two, useBranches, useList, useSave, useSearch } from '../components/ui.jsx';
 import { api } from '../lib/api.js';
 import { dayText, fromKobo, naira, num, timeText, today, typeMoney } from '../lib/format.js';
 import { useSession } from '../lib/session.jsx';
@@ -99,22 +99,28 @@ function AdjustDialog({ row, onClose }) {
       <Field wide label="Reason" list="reasons" required minLength={5} maxLength={500} value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} /><datalist id="reasons"><option value="Damaged or broken" /><option value="Stock count correction" /><option value="Returned by customer" /></datalist><Foot onClose={onClose} busy={busy} /></form></Dialog>
   );
 }
+const level = (s) => (s.quantity === 0 ? ['off', 'Out of stock'] : s.quantity <= s.reorderLevel ? ['warn', 'Running low'] : ['ok', 'In stock']);
 export function ViewStock({ adjust }) {
   const { user } = useSession();
-  const { text, setText, q } = useSearch();
-  const [f, setF] = useState({ group: '', branch: user.isAdmin ? '' : user.branch.id, level: '' });
+  const search = useSearch();
+  const [tab, setTab] = useState('');
+  const [f, setF] = useState({ group: '', branch: user.isAdmin ? '' : user.branch.id });
   const [row, setRow] = useState(null);
-  const list = useList('/stock', { q, ...f });
+  const list = useList('/stock', { q: search.q, level: tab, ...f });
+  const { all, low = 0, out = 0, cost, worth } = list.data?.stats ?? {};
+  const fine = all === undefined ? undefined : all - low - out;
   return (
-    <Page area="Inventory" title={adjust ? 'Update Quantity' : 'View Stock'} intro={adjust ? 'Correct a count. Every change is kept in the stock ledger with its reason.' : 'Quantity and price of every product in every store.'}>
-      <Card><div className="toolbar"><SearchBox value={text} onChange={setText} placeholder="Product, size, group or code" /><GroupSelect value={f.group} onChange={(group) => setF({ ...f, group })} />{(!adjust || user.isAdmin) && <BranchSelect value={f.branch} onChange={(branch) => setF({ ...f, branch })} />}
-        <select aria-label="Stock level" value={f.level} onChange={(e) => setF({ ...f, level: e.target.value })}><option value="">Any level</option><option value="low">Running low</option><option value="out">Out of stock</option></select></div>
+    <Page area="Inventory / Stock" title={adjust ? 'Update Quantity' : 'View Stock'} intro={adjust ? 'Correct a count. Every change is kept in the stock ledger with its reason.' : 'Quantity and price of every product in every store.'}>
+      <Stats items={[['Products', num(all), 'One for each store that stocks it'], ['Low or out', num(low + out), 'Needs reordering'], ...(user.isAdmin ? [['Value at cost', naira(cost), 'What the stock cost us'], ['Value at selling price', naira(worth), 'What it would sell for', true]] : [['In stock', num(fine), 'Above the reorder level', true]])]} />
+      <Register tab={tab} onTab={setTab} tabs={[['', 'All', all], ['in', 'In stock', fine], ['low', 'Low', low], ['out', 'Out of stock', out]]} search={search} placeholder="Search product, size, group or code..."
+        filters={<><GroupSelect value={f.group} onChange={(group) => setF({ ...f, group })} />{(!adjust || user.isAdmin) && <BranchSelect value={f.branch} onChange={(branch) => setF({ ...f, branch })} />}</>}>
         <ListTable list={list} empty="No stock records match." columns={[
-          { label: 'Product', render: (s) => <Two top={`${s.product.name} ${s.product.description}`} sub={`${s.product.code} · ${s.group.name}`} /> }, { label: 'Store', render: (s) => s.branch.name },
-          { label: 'Quantity', num: true, render: (s) => <b className={s.quantity <= s.reorderLevel ? 'owing' : ''}>{num(s.quantity)}</b> }, { label: 'Reorder at', num: true, render: (s) => num(s.reorderLevel) },
-          ...(user.isAdmin ? [{ label: 'Cost', num: true, render: (s) => naira(s.costPrice) }] : []), { label: 'Price', num: true, render: (s) => naira(s.sellPrice) },
-          ...(adjust ? [{ key: 'Update', label: '', render: (s) => <button type="button" className="link" onClick={() => setRow(s)}>Update</button> }] : []),
-        ]} /></Card>
+          { label: 'Product', sort: 'product.name', render: (s) => <Two top={`${s.product.name} ${s.product.description}`} sub={`${s.product.code} · ${s.group.name}`} /> }, { label: 'Store', render: (s) => s.branch.name },
+          { label: 'Quantity', sort: 'quantity', num: true, render: (s) => <b className={s.quantity <= s.reorderLevel ? 'owing' : ''}>{num(s.quantity)}</b> }, { label: 'Reorder at', num: true, render: (s) => num(s.reorderLevel) },
+          ...(user.isAdmin ? [{ label: 'Cost', sort: 'costPrice', num: true, render: (s) => naira(s.costPrice) }] : []), { label: 'Price', sort: 'sellPrice', num: true, render: (s) => naira(s.sellPrice) }, { label: 'Status', render: (s) => <Badge tone={level(s)[0]}>{level(s)[1]}</Badge> },
+          ...(adjust ? [{ key: 'Update', label: '', render: (s) => <button type="button" className="pill-link btn-row" onClick={() => setRow(s)}><Pencil size={14} /> Update</button> }] : []),
+        ]} />
+      </Register>
       {row && <AdjustDialog row={row} onClose={() => setRow(null)} />}
     </Page>
   );

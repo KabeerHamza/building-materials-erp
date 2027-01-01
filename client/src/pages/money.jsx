@@ -1,64 +1,105 @@
 import { useQuery } from '@tanstack/react-query';
-import { Printer } from 'lucide-react';
+import { ArrowRight, Banknote, Landmark, Plus, Printer, Undo2 } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
-import { Alert, Badge, Balance, BranchSelect, Button, Card, CustomerPicker, DateRange, Field, ListTable, MoneyField, Page, readMoney, ReasonDialog, SearchBox, Two, useList, useSave, useSearch } from '../components/ui.jsx';
+import { Link, useParams } from 'react-router';
+import { Alert, Badge, Balance, BranchSelect, Button, Card, CustomerPicker, DateRange, Dialog, Field, ListTable, MoneyBox, MoneyField, Page, readMoney, ReasonDialog, Register, Saved, Stats, Tick, Two, useList, useSave, useSearch } from '../components/ui.jsx';
 import { api } from '../lib/api.js';
-import { COMPANY, dayText, inWords, naira, timeText, today } from '../lib/format.js';
-import { useSession } from '../lib/session.jsx';
+import { BANKS, COMPANY, dayText, inWords, naira, num, timeText, today } from '../lib/format.js';
+import { useCan, useSession } from '../lib/session.jsx';
 
 const Chosen = ({ customer }) => customer && <p className="is-wide">{customer.code} · {customer.phone || 'no phone'} · Balance <Balance value={customer.balance} /></p>;
 
-export function AddPayment({ type }) {
-  const navigate = useNavigate();
+const thisMonth = () => ({ from: `${today().slice(0, 8)}01`, to: today() });
+const justToday = () => ({ from: today(), to: today() });
+
+const OFFICE = 'Office cash';
+function PaymentDialog({ type, onClose, onSaved }) {
+  const { user } = useSession();
   const { busy, error, save, fail } = useSave();
-  const [customer, setCustomer] = useState(null);
-  const [amount, setAmount] = useState('');
-  const [rest, setRest] = useState({ method: 'Cash', bank: '' });
+  const blank = { customer: null, amount: '', bank: '', method: 'Transfer' };
+  const [f, setF] = useState(blank);
+  const [paid, setPaid] = useState(null);
   const partner = type === 'partner';
+  const noun = partner ? 'partner' : 'customer';
+  const amount = readMoney(f.amount);
+  const office = f.bank === OFFICE;
+  const set = (patch) => { fail(''); setF({ ...f, ...patch }); };
   const submit = async (e) => {
     e.preventDefault();
-    if (!customer) { fail(`Select a ${partner ? 'partner' : 'customer'} first.`); return; }
-    const payment = await save(() => api('/payments', { method: 'POST', body: { customerId: customer._id, amount: readMoney(amount), ...rest } }));
-    if (payment) navigate(`/receipts/${payment._id}`);
+    const missing = [!f.customer && `a ${noun}`, !amount && 'an amount greater than zero', !f.bank && 'the bank'].filter(Boolean);
+    if (missing.length) { fail(`Please enter ${missing.join(', ')}.`); return; }
+    const payment = await save(() => api('/payments', { method: 'POST', body: { customerId: f.customer._id, amount, method: office ? 'Cash' : f.method, bank: office ? '' : f.bank } }));
+    if (payment) { setPaid(payment); onSaved(payment); }
   };
+  if (paid) {
+    return (
+      <Dialog area="Payment recorded" title={paid.customerName} onClose={onClose}>
+        <div className="ask"><Tick /><p>{naira(paid.amount)} has been credited. New balance: <b><Balance value={paid.balanceAfter} /></b></p>
+          <div className="prints"><Link to={`/receipts/${paid._id}`} target="_blank"><i><Printer size={18} /></i><span><strong>Print receipt {paid.number}</strong><small>Opens in a new tab</small></span></Link></div>
+          <div className="ask-actions"><Button tone="plain" onClick={() => { setPaid(null); setF(blank); }}>Add another</Button><Button onClick={onClose}>Done</Button></div></div>
+      </Dialog>
+    );
+  }
   return (
-    <Page area={partner ? 'Partner' : 'Payment'} title={partner ? 'Pay Partner' : 'Add Payment'} intro="The amount is added to the account balance and a receipt is made.">
-      <Card className="narrow"><form className="form" onSubmit={submit}>
+    <Dialog area={partner ? 'Partner payment' : 'New payment'} title={partner ? 'Pay partner' : 'Add payment'} intro={`Credit a payment to a ${noun}'s account.`} onClose={onClose}>
+      <form className="form" onSubmit={submit} noValidate>
         <Alert>{error}</Alert>
-        <CustomerPicker type={type} value={customer} onPick={setCustomer} /><MoneyField required value={amount} onChange={setAmount} /><Chosen customer={customer} />
-        <Field label="Method" as="select" value={rest.method} onChange={(e) => setRest({ ...rest, method: e.target.value })}><option>Cash</option><option>Transfer</option><option>POS</option></Field>
-        <Field label="Bank or reference" maxLength={100} value={rest.bank} onChange={(e) => setRest({ ...rest, bank: e.target.value })} />
-        <div className="form-actions"><Button type="submit" busy={busy}>Record payment</Button></div>
-      </form></Card>
-    </Page>
+        <div className="is-wide"><CustomerPicker type={type} value={f.customer} onPick={(customer) => set({ customer })} /></div>
+        {f.customer && <div className="shift is-wide" aria-live="polite"><div><span>Current balance</span><strong><Balance value={f.customer.balance} /></strong></div><ArrowRight size={20} aria-hidden="true" /><div><span>After this payment</span><strong><Balance value={f.customer.balance + amount} /></strong></div></div>}
+        <MoneyBox label="Amount" required value={f.amount} onChange={(v) => set({ amount: v })} />
+        <Field label="Branch" readOnly value={user.branch.name} />
+        <Field label="Bank" as="select" required value={f.bank} onChange={(e) => set({ bank: e.target.value })}><option value="">Select where the money went</option><option>{OFFICE}</option>{BANKS.map((b) => <option key={b}>{b}</option>)}</Field>
+        <Field label="Type" as="select" disabled={office || !f.bank} value={office ? 'Cash' : f.method} onChange={(e) => set({ method: e.target.value })}>{office ? <option>Cash</option> : <><option value="Transfer">Electronic transfer</option><option>POS</option></>}</Field>
+        <div className="form-actions"><Button tone="plain" onClick={() => { fail(''); setF(blank); }}>Clear</Button><Button type="submit" busy={busy}>{partner ? 'Pay partner' : 'Add payment'}</Button></div>
+      </form>
+    </Dialog>
   );
 }
 
-export function PaymentList({ title, daily }) {
+const TYPES = { regular: 'Account payment', partner: 'Partner payment', walkin: 'Walk-in sale' };
+/** Add Payment, Pay Partner, Daily Payments and List Payments are the same register with different dates and buttons. */
+export function Payments({ mode }) {
+  const P = {
+    add: { area: 'Payments / Record payment', title: 'Add Payment', intro: "Credit customer payments and print receipts. Today's payments are listed below.", add: 'regular', button: 'Add payment', types: 'regular,walkin', daily: true },
+    partner: { area: 'Partners / Record payment', title: 'Pay Partner', intro: "Credit payments to partner accounts. Today's partner payments are listed below.", add: 'partner', button: 'Pay partner', types: 'partner', daily: true },
+    daily: { area: 'Payments / Daily overview', title: 'Daily Payments', intro: 'Every payment taken today, at the till or through Add Payment.', daily: true },
+    list: { area: 'Payments / Register', title: 'List Payments', intro: 'Payments for any dates. Reversed payments are shown but not counted.' },
+  }[mode];
   const { user } = useSession();
-  const { text, setText, q } = useSearch();
-  const [range, setRange] = useState(() => (daily ? { from: today(), to: today() } : { from: `${today().slice(0, 8)}01`, to: today() }));
-  const [f, setF] = useState({ method: '', type: '', branch: '' });
-  const [reversing, setReversing] = useState(null);
-  const list = useList('/payments', { q, ...f, ...range });
-  const sums = list.data?.sums ?? {};
+  const search = useSearch();
+  const [range, setRange] = useState(P.daily ? justToday : thisMonth);
+  const [tab, setTab] = useState('all');
+  const [f, setF] = useState({ type: P.types ?? '', branch: '' });
+  const [open, setOpen] = useState(null);
+  const [fresh, setFresh] = useState(null);
+  const list = useList('/payments', { q: search.q, tab, ...f, ...(P.daily ? justToday() : range) });
+  const { sums = {}, counts = {}, expenses = 0, accounts = 0 } = list.data ?? {};
+  const cash = sums.Cash ?? 0;
+  const bank = (sums.Transfer ?? 0) + (sums.POS ?? 0);
+  const when = P.daily ? 'today' : 'in these dates';
   return (
-    <Page area="Payment" title={title} intro="Reversed payments are shown but not counted.">
-      <div className="stats">{['Cash', 'Transfer', 'POS'].map((m) => <div key={m}><span>{m}</span><strong>{naira(sums[m])}</strong></div>)}<div className="is-main"><span>Total</span><strong>{naira(Object.values(sums).reduce((a, b) => a + b, 0))}</strong></div></div>
-      <Card>
-        <div className="toolbar"><SearchBox value={text} onChange={setText} placeholder="Receipt, invoice or customer" />
-          <select aria-label="Method" value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}><option value="">Any method</option><option>Cash</option><option>Transfer</option><option>POS</option></select>
-          <select aria-label="Customer type" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}><option value="">Any customer</option><option value="regular">Regular</option><option value="walkin">Walk-in</option><option value="partner">Partner</option></select>
-          {user.isAdmin && <BranchSelect value={f.branch} onChange={(branch) => setF({ ...f, branch })} />}<DateRange {...range} onChange={setRange} /></div>
-        <ListTable list={list} empty="No payments for these dates." rowClass={(r) => (r.status === 'reversed' ? 'is-cancelled' : '')} columns={[
-          { label: 'Receipt', render: (r) => <Link to={`/receipts/${r._id}`}><b>{r.number}</b></Link> }, { label: 'Customer', render: (r) => <Two top={r.customerName} sub={r.invoiceNumber && `Invoice ${r.invoiceNumber}`} /> },
-          { label: 'Date', render: (r) => <Two top={dayText(r.day)} sub={timeText(r.createdAt)} /> }, { label: 'Method', render: (r) => <Two top={r.method} sub={r.bank} /> }, { label: 'Staff', render: (r) => <Two top={r.staff?.name} sub={r.branch?.name} /> },
-          { label: 'Amount', num: true, render: (r) => naira(r.amount) },
-          { label: 'Status', render: (r) => (r.status === 'reversed' ? <Badge tone="off">Reversed</Badge> : user.isAdmin && !r.invoice ? <button type="button" className="link" onClick={() => setReversing(r)}>Reverse</button> : <Badge>Active</Badge>) },
+    <Page area={P.area} title={P.title} pill={P.daily && 'Today'} intro={P.intro} actions={P.daily && <>
+      <div className="head-fact"><span>Business date</span><strong>{dayText(today())}</strong></div>
+      {P.add && <Button onClick={() => setOpen({ add: true })}><Plus size={18} /> {P.button}</Button>}</>}>
+      <Stats items={mode === 'partner'
+        ? [['Cash', naira(cash), `Paid in cash ${when}`], ['Bank transfers', naira(bank), 'Transfer and POS'], ['Partners paid', num(accounts), `Accounts credited ${when}`], ['Total paid', naira(cash + bank), 'Cash and bank together', true]]
+        : [['Cash', naira(cash), `Taken in cash ${when}`], ['Bank transfers', naira(bank), 'Transfer and POS'], ['Expenses', naira(expenses), `Spent ${when}`], ['Grand total', naira(cash - expenses), 'Cash less expenses', true]]} />
+      {fresh && !open && <Saved title="Payment recorded" onClose={() => setFresh(null)} link={<Link className="btn btn-primary" to={`/receipts/${fresh._id}`} target="_blank"><Printer size={16} /> Print receipt</Link>}>{naira(fresh.amount)} from {fresh.customerName}. Receipt {fresh.number}.</Saved>}
+      <Register tab={tab} onTab={setTab} tabs={[['all', 'All payments', counts.all], ['cash', 'Cash', counts.cash], ['bank', 'Bank', counts.bank], ['reversed', 'Reversed', counts.reversed]]} search={search} placeholder="Search customer, receipt, bank..."
+        filters={(mode === 'list' || (user.isAdmin && mode === 'daily')) && <>
+          {mode === 'list' && <select aria-label="Customer type" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}><option value="">Any customer</option><option value="regular">Regular</option><option value="walkin">Walk-in</option><option value="partner">Partner</option></select>}
+          {user.isAdmin && <BranchSelect value={f.branch} onChange={(branch) => setF({ ...f, branch })} />}{!P.daily && <DateRange {...range} onChange={setRange} />}</>}>
+        <ListTable list={list} empty={P.daily ? 'No payments recorded today yet.' : 'No payments for these dates.'} rowClass={(r) => (r.status === 'reversed' ? 'is-cancelled' : r._id === fresh?._id ? 'is-new' : '')} columns={[
+          { label: 'Receipt', sort: 'number', render: (r) => <Link className="pill-link" to={`/receipts/${r._id}`}><Printer size={14} /> {r.number}</Link> },
+          { label: 'Customer', sort: 'customerName', render: (r) => <Two top={r.customerName} sub={r.invoiceNumber ? `Invoice ${r.invoiceNumber}` : undefined} /> }, { label: 'Amount', sort: 'amount', num: true, render: (r) => <b>{naira(r.amount)}</b> },
+          { label: 'Channel', render: (r) => (r.method === 'Cash' ? <span className="channel is-cash"><Banknote size={14} /> Cash</span> : <span className="channel"><Landmark size={14} /> Bank</span>) }, { label: 'Bank', sort: 'bank', render: (r) => (r.method === 'Cash' ? OFFICE : <Two top={r.bank || 'Not given'} sub={r.method} />) },
+          { label: 'Type', render: (r) => TYPES[r.customerType] }, ...(user.isAdmin ? [{ label: 'Branch', render: (r) => r.branch?.name }] : []),
+          { label: 'Time', sort: 'createdAt', render: (r) => (P.daily ? timeText(r.createdAt) : <Two top={dayText(r.day)} sub={timeText(r.createdAt)} />) }, { label: 'Prepared by', render: (r) => r.staff?.name },
+          { key: 'Reverse', label: '', render: (r) => (r.status === 'reversed' ? <Badge tone="off">Reversed</Badge> : r.invoice ? <span className="muted">At sale</span> : user.isAdmin && mode !== 'daily' ? <button type="button" className="undo" onClick={() => setOpen({ reverse: r })}><Undo2 size={14} /> Reverse</button> : null) },
         ]} />
-      </Card>
-      {reversing && <ReasonDialog title={`Reverse payment ${reversing.number}?`} intro={`${naira(reversing.amount)} comes off ${reversing.customerName}'s balance. Only the customer's latest transaction can be reversed.`} action="Reverse payment" onClose={() => setReversing(null)} onConfirm={(reason) => api(`/payments/${reversing._id}/reverse`, { method: 'POST', body: { reason } })} />}
+      </Register>
+      {open?.add && <PaymentDialog type={P.add} onSaved={setFresh} onClose={() => setOpen(null)} />}
+      {open?.reverse && <ReasonDialog title={`Reverse payment ${open.reverse.number}?`} intro={`${naira(open.reverse.amount)} comes off ${open.reverse.customerName}'s balance. Only the customer's latest transaction can be reversed.`} action="Reverse payment" onClose={() => setOpen(null)} onConfirm={(reason) => api(`/payments/${open.reverse._id}/reverse`, { method: 'POST', body: { reason } })} />}
     </Page>
   );
 }
@@ -83,47 +124,59 @@ export function Receipt() {
   );
 }
 
-const EXPENSES = { office: ['Expenditure', 'Office Expenses', 'Money spent running the business.'], customer: ['Expenditure', 'Customer Expenses', 'Money spent for a customer. It is taken off their balance.'], partner: ['Partner', 'Partner Expenses', 'Money spent for a partner. It is taken off their balance.'] };
-export function AddExpense({ type }) {
-  const [area, title, intro] = EXPENSES[type];
-  const { busy, error, done, save, fail } = useSave();
-  const blank = { payee: '', description: '', approvedBy: '' };
+const EXPENSES = {
+  office: { area: 'Expenditure / Office', title: 'Office Expenses', intro: 'Money spent running the business.', permission: 'expense.office' },
+  customer: { area: 'Expenditure / Customers', title: 'Customer Expenses', intro: 'Money spent for a customer. It is taken off their balance.', permission: 'expense.customer' },
+  partner: { area: 'Partners / Expenses', title: 'Partner Expenses', intro: 'Money spent for a partner. It is taken off their balance.', permission: 'partner.expense' },
+  '': { area: 'Expenditure / Register', title: 'View Expenses', intro: 'Every expense recorded, for any dates.' },
+};
+function ExpenseDialog({ type, onClose }) {
+  const { busy, error, save, fail } = useSave();
   const [customer, setCustomer] = useState(null);
   const [amount, setAmount] = useState('');
-  const [f, setF] = useState(blank);
+  const [f, setF] = useState({ payee: '', description: '', approvedBy: '' });
   const set = (key) => (e) => setF({ ...f, [key]: e.target.value });
   const submit = async (e) => {
     e.preventDefault();
     if (type !== 'office' && !customer) { fail('Select an account first.'); return; }
-    if (await save(() => api('/expenses', { method: 'POST', body: { type, customerId: customer?._id, amount: readMoney(amount), ...f } }), (x) => `Expense ${x.number} recorded.`)) { setF(blank); setAmount(''); setCustomer(null); }
+    const saved = await save(() => api('/expenses', { method: 'POST', body: { type, customerId: customer?._id, amount: readMoney(amount), ...f } }));
+    if (saved) onClose(saved);
   };
-  const list = useList('/expenses', { type });
   return (
-    <Page area={area} title={title} intro={intro}>
-      <Card><form className="form" onSubmit={submit}>
-        <Alert>{error}</Alert><Alert kind="ok">{done}</Alert>
+    <Dialog area="New expense" title="Add expense" intro={EXPENSES[type].intro} onClose={() => onClose()}>
+      <form className="form" onSubmit={submit}>
+        <Alert>{error}</Alert>
         {type === 'office' ? <Field label="Paid to" required maxLength={120} value={f.payee} onChange={set('payee')} /> : <CustomerPicker type={type === 'partner' ? 'partner' : 'regular'} value={customer} onPick={setCustomer} />}
-        <MoneyField required value={amount} onChange={setAmount} /><Chosen customer={customer} />
+        <MoneyBox label="Amount" required value={amount} onChange={setAmount} />
+        {customer && <div className="shift is-wide"><div><span>Current balance</span><strong><Balance value={customer.balance} /></strong></div><ArrowRight size={20} aria-hidden="true" /><div><span>After this expense</span><strong><Balance value={customer.balance - readMoney(amount)} /></strong></div></div>}
         <Field label="What it was for" required minLength={2} maxLength={120} value={f.description} onChange={set('description')} /><Field label="Approved by" maxLength={120} value={f.approvedBy} onChange={set('approvedBy')} />
-        <div className="form-actions"><Button type="submit" busy={busy}>Record expense</Button></div>
-      </form></Card>
-      <Card title="Recorded so far"><ExpenseTable list={list} /></Card>
-    </Page>
+        <div className="form-actions"><Button tone="plain" onClick={() => onClose()}>Cancel</Button><Button type="submit" busy={busy}>Add expense</Button></div>
+      </form>
+    </Dialog>
   );
 }
-const ExpenseTable = ({ list }) => <ListTable list={list} empty="No expenses found." columns={[
-  { label: 'Number', render: (r) => <b>{r.number}</b> }, { label: 'Date', render: (r) => dayText(r.day) }, { label: 'Paid to', render: (r) => <Two top={r.payee} sub={r.type} /> },
-  { label: 'For', render: (r) => <Two top={r.description} sub={r.approvedBy && `Approved by ${r.approvedBy}`} /> }, { label: 'Staff', render: (r) => <Two top={r.staff?.name} sub={r.branch?.name} /> }, { label: 'Amount', num: true, render: (r) => naira(r.amount) },
-]} />;
-
-export function ExpenseList() {
-  const { text, setText, q } = useSearch();
-  const [type, setType] = useState('');
-  const [range, setRange] = useState(() => ({ from: `${today().slice(0, 8)}01`, to: today() }));
-  const list = useList('/expenses', { q, type, ...range });
+/** One register for the three kinds of expense, and for all of them together when no type is given. */
+export function Expenses({ type = '' }) {
+  const E = EXPENSES[type];
+  const can = useCan();
+  const search = useSearch();
+  const [tab, setTab] = useState('');
+  const [range, setRange] = useState(thisMonth);
+  const [open, setOpen] = useState(false);
+  const [fresh, setFresh] = useState(null);
+  const list = useList('/expenses', { q: search.q, type: type || tab, ...range });
+  const { today: now, month, sum, total } = list.data ?? {};
   return (
-    <Page area="Expenditure" title="View Expenses" intro={list.data && `Total: ${naira(list.data.sum)}`}>
-      <Card><div className="toolbar"><SearchBox value={text} onChange={setText} placeholder="Number, payee or purpose" /><select aria-label="Type" value={type} onChange={(e) => setType(e.target.value)}><option value="">Any type</option><option value="office">Office</option><option value="customer">Customer</option><option value="partner">Partner</option></select><DateRange {...range} onChange={setRange} /></div><ExpenseTable list={list} /></Card>
+    <Page area={E.area} title={E.title} intro={E.intro} actions={type && can(E.permission) && <Button onClick={() => setOpen(true)}><Plus size={18} /> Add expense</Button>}>
+      <Stats items={[['Today', naira(now), 'Spent so far today'], ['This month', naira(month), 'Since the first of the month'], ['Records listed', num(total), 'Matching the filters below'], ['Total listed', naira(sum), 'Sum of the records below', true]]} />
+      {fresh && <Saved title="Expense recorded" onClose={() => setFresh(null)}>{naira(fresh.amount)} for {fresh.description}. Number {fresh.number}.</Saved>}
+      <Register tab={tab} onTab={setTab} tabs={type ? null : [['', 'All expenses'], ['office', 'Office'], ['customer', 'Customer'], ['partner', 'Partner']]} search={search} placeholder="Search number, payee or purpose..." filters={<DateRange {...range} onChange={setRange} />}>
+        <ListTable list={list} empty="No expenses for these dates." rowClass={(r) => (r._id === fresh?._id ? 'is-new' : '')} columns={[
+          { label: 'Number', sort: 'number', render: (r) => <b>{r.number}</b> }, { label: 'Paid to', sort: 'payee', render: (r) => <Two top={r.payee} sub={`${r.type[0].toUpperCase()}${r.type.slice(1)} expense`} /> }, { label: 'For', sort: 'description', render: (r) => <Two top={r.description} sub={r.approvedBy && `Approved by ${r.approvedBy}`} /> },
+          { label: 'Amount', sort: 'amount', num: true, render: (r) => <b>{naira(r.amount)}</b> }, { label: 'Date', sort: 'day', render: (r) => <Two top={dayText(r.day)} sub={timeText(r.createdAt)} /> }, { label: 'Recorded by', render: (r) => <Two top={r.staff?.name} sub={r.branch?.name} /> },
+        ]} />
+      </Register>
+      {open && <ExpenseDialog type={type} onClose={(x) => { setOpen(false); if (x) setFresh(x); }} />}
     </Page>
   );
 }

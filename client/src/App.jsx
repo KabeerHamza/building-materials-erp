@@ -13,19 +13,16 @@ const stock = () => import('./pages/inventory.jsx');
 const reports = () => import('./pages/reports.jsx');
 const settings = () => import('./pages/settings.jsx');
 
-const Builder = from(sales, 'InvoiceBuilder');
+const Builder = from(() => import('./pages/builder.jsx'), 'InvoiceBuilder');
 const Invoices = from(sales, 'InvoiceList');
 const InvoiceView = from(sales, 'InvoiceView');
-const AddPayment = from(money, 'AddPayment');
-const Payments = from(money, 'PaymentList');
+const Payments = from(money, 'Payments');
 const Receipt = from(money, 'Receipt');
-const AddExpense = from(money, 'AddExpense');
-const Expenses = from(money, 'ExpenseList');
+const Expenses = from(money, 'Expenses');
 const Debit = from(money, 'DebitPartner');
-const AddCustomer = from(people, 'AddCustomer');
-const Customers = from(people, 'CustomerList');
+const Customers = from(people, 'CustomerRegister');
 const Staff = from(people, 'StaffList');
-const Roles = from(people, 'Roles');
+const Roles = from(() => import('./pages/roles.jsx'), 'Roles');
 const Branches = from(people, 'Branches');
 const Groups = from(stock, 'ProductGroups');
 const Products = from(stock, 'Products');
@@ -46,18 +43,18 @@ const ROUTES = [
   ['sales.create', '/sales/new', <Builder key="r" kind="regular" />], ['sales.walkin', '/sales/walk-in', <Builder key="w" kind="walkin" />],
   ['sales.daily', '/sales/daily', <Invoices key="d" kinds="regular,walkin" area="Sales" title="Daily Invoice" daily />],
   ['estimate.create', '/estimates/new', <Builder key="e" kind="estimate" />], ['estimate.daily', '/estimates', <Invoices key="e" kinds="estimate" area="Estimate" title="Daily Estimates" daily />],
-  ['payment.create', '/payments/new', <AddPayment key="c" type="regular" />], ['payment.daily', '/payments/daily', <Payments key="d" title="Daily Payments" daily />],
-  ['payment.list', '/payments', <Payments key="l" title="List Payments" />], ['payment.balances', '/payments/balances', <Balances />],
-  ['customer.create', '/customers/new', <AddCustomer key="c" type="regular" />], ['customer.list', '/customers', <Customers key="c" type="regular" />],
+  ['payment.create', '/payments/new', <Payments key="a" mode="add" />], ['payment.daily', '/payments/daily', <Payments key="d" mode="daily" />],
+  ['payment.list', '/payments', <Payments key="l" mode="list" />], ['payment.balances', '/payments/balances', <Balances />],
+  ['customer.create', '/customers/new', <Customers key="ca" type="regular" title="Add Customer" />], ['customer.list', '/customers', <Customers key="c" type="regular" title="List Customers" />],
   ['inventory.groups', '/inventory/groups', <Groups />], ['inventory.products', '/inventory/products', <Products />], ['inventory.supply', '/inventory/supply', <Supply />],
   ['inventory.logs', '/inventory/supply-logs', <Moves key="s" supply />], ['inventory.stock', '/inventory/stock', <Stock key="v" />], ['inventory.adjust', '/inventory/adjust', <Stock key="a" adjust />],
   ['inventory.prices', '/inventory/prices', <Prices />], ['inventory.ledger', '/inventory/ledger', <Moves key="l" />], ['inventory.storegroups', '/inventory/store-groups', <StoreGroups />],
-  ['partner.create', '/partners/new', <AddCustomer key="p" type="partner" />], ['partner.list', '/partners', <Customers key="p" type="partner" />],
-  ['partner.pay', '/partners/pay', <AddPayment key="p" type="partner" />], ['partner.invoice', '/partners/invoice', <Builder key="p" kind="partner" />],
+  ['partner.create', '/partners/new', <Customers key="pa" type="partner" title="Add Partner" />], ['partner.list', '/partners', <Customers key="p" type="partner" title="List Partners" />],
+  ['partner.pay', '/partners/pay', <Payments key="p" mode="partner" />], ['partner.invoice', '/partners/invoice', <Builder key="p" kind="partner" />],
   ['partner.daily', '/partners/daily', <Invoices key="p" kinds="partner" area="Partner" title="Daily Invoice - Partner" daily />],
-  ['partner.ledger', '/partners/ledger', <Ledger key="p" type="partner" />], ['partner.expense', '/partners/expenses', <AddExpense key="p" type="partner" />],
+  ['partner.ledger', '/partners/ledger', <Ledger key="p" type="partner" />], ['partner.expense', '/partners/expenses', <Expenses key="p" type="partner" />],
   ['own.create', '/own/new', <Builder key="o" kind="own" />], ['own.daily', '/own/daily', <Invoices key="o" kinds="own" area="My Invoice" title="Daily Invoice - My Inv" daily />], ['own.debit', '/own/debit', <Debit />],
-  ['expense.office', '/expenses/new', <AddExpense key="o" type="office" />], ['expense.customer', '/expenses/customer', <AddExpense key="c" type="customer" />], ['expense.list', '/expenses', <Expenses />],
+  ['expense.office', '/expenses/new', <Expenses key="o" type="office" />], ['expense.customer', '/expenses/customer', <Expenses key="c" type="customer" />], ['expense.list', '/expenses', <Expenses key="l" />],
   ['report.invoices', '/reports/invoices', <Invoices key="all" kinds="regular,walkin,partner,own" area="Report" title="List Invoices" />],
   ['report.ledger', '/reports/ledger', <Ledger key="c" type="regular" />], ['report.worth', '/reports/stock-worth', <Worth />], ['audit.summary', '/audit/sales-summary', <Summary />],
   ['staff.manage', '/staff', <Staff />], ['staff.roles', '/staff/roles', <Roles />], ['settings.branches', '/settings/branches', <Branches />],

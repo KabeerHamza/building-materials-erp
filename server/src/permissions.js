@@ -38,7 +38,7 @@ export const PERMISSIONS = [
   ['Report', 'report.worth', 'Stock Worth', '/reports/stock-worth'],
   ['Audit', 'audit.summary', 'Sales Summary & Profit', '/audit/sales-summary'],
   ['Staff', 'staff.manage', 'Staff', '/staff'],
-  ['Staff', 'staff.roles', 'Roles & Access', '/staff/roles'],
+  ['Staff', 'staff.roles', 'Assign Role', '/staff/roles'],
   ['Settings', 'settings.branches', 'Branches', '/settings/branches'],
   ['Settings', 'settings.backup', 'Backup', '/settings/backup'],
   ['Settings', 'settings.tiles', 'Tiles Calculator', '/settings/tiles'],
