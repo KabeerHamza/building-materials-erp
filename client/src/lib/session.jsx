@@ -34,14 +34,18 @@ export function SessionProvider({ children }) {
 }
 
 const LIMIT = 600;
-/** Signs out after 10 idle minutes. Measured on the clock, so a computer that slept is signed out as soon as it wakes. */
+/** Signs out after 10 idle minutes. Measured on the clock, so a computer that slept is signed out as soon as it wakes.
+ *  The time is shared between tabs: a forgotten invoice tab does not sign out somebody who is working in another one. */
 export function useIdleLogout(onIdle) {
   const [left, setLeft] = useState(LIMIT);
   useEffect(() => {
+    const KEY = 'last-active';
     let last = Date.now();
+    localStorage.setItem(KEY, last);
     let pinged = last;
     let done = false;
     const check = () => {
+      last = Math.max(last, Number(localStorage.getItem(KEY)) || 0);
       const remaining = LIMIT - Math.floor((Date.now() - last) / 1000);
       setLeft(Math.max(0, remaining));
       if (remaining <= 0 && !done) { done = true; onIdle(); }
@@ -50,6 +54,7 @@ export function useIdleLogout(onIdle) {
       check();
       if (done) return;
       last = Date.now();
+      localStorage.setItem(KEY, last);
       if (last - pinged > 60000) { pinged = last; api('/auth/ping', { method: 'POST', body: {} }).catch((e) => { if (e.status === 401) window.dispatchEvent(new Event('session-expired')); }); }
     };
     const events = ['click', 'mousemove', 'keydown', 'touchstart', 'wheel'];

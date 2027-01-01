@@ -49,6 +49,14 @@ function StockDialog({ start, alerts, onClose }) {
 
 const fullScreen = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
 
+const IDLE = 'You were signed out after 10 minutes without activity.';
+/** Invoices and receipts open in a tab of their own: only the document and its buttons, no menu or top bar. */
+export function DocumentFrame({ children }) {
+  const { end } = useSession();
+  useIdleLogout(useCallback(() => end(IDLE), [end]));
+  return <main className="document">{children}</main>;
+}
+
 export default function Layout({ children }) {
   const { user, end } = useSession();
   const { pathname } = useLocation();
@@ -57,7 +65,7 @@ export default function Layout({ children }) {
   const [drop, setDrop] = useState('');
   const [dialog, setDialog] = useState('');
   const { data: alerts = { low: 0, out: 0 } } = useQuery({ queryKey: ['/stock/alerts'], queryFn: () => api('/stock/alerts') });
-  const onIdle = useCallback(() => end('You were signed out after 10 minutes without activity.'), [end]);
+  const onIdle = useCallback(() => end(IDLE), [end]);
 
   const sections = useMemo(() => Object.entries(Object.groupBy(user.menu, (m) => m.category)), [user.menu]);
   const current = user.menu.find((m) => m.path === pathname)?.category;

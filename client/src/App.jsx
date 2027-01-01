@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { Link, Navigate, Route, Routes } from 'react-router';
-import Layout from './components/Layout.jsx';
+import Layout, { DocumentFrame } from './components/Layout.jsx';
 import { useSession } from './lib/session.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Login from './pages/Login.jsx';
@@ -70,12 +70,10 @@ function Pages() {
   const { user } = useSession();
   return (
     <Layout>
-      <Suspense fallback={<p className="loading">Loading...</p>}>
+      <Suspense fallback={Loading}>
         <Routes>
           <Route index element={<Dashboard />} />
           {user.menu.map((m) => <Route key={m.path} path={m.path} element={PAGES[m.key]} />)}
-          <Route path="/invoices/:id" element={<InvoiceView />} />
-          <Route path="/receipts/:id" element={<Receipt />} />
           <Route path="*" element={<Missing />} />
         </Routes>
       </Suspense>
@@ -83,9 +81,12 @@ function Pages() {
   );
 }
 
+const Loading = <p className="loading">Loading...</p>;
+const Paper = ({ children }) => <DocumentFrame><Suspense fallback={Loading}>{children}</Suspense></DocumentFrame>;
+
 export default function App() {
   const { user } = useSession();
-  if (user === undefined) return <p className="loading">Loading...</p>;
+  if (user === undefined) return Loading;
   if (!user) return <Routes><Route path="/login" element={<Login />} /><Route path="*" element={<Navigate to="/login" replace />} /></Routes>;
-  return <Routes><Route path="/login" element={<Navigate to="/" replace />} /><Route path="*" element={<Pages />} /></Routes>;
+  return <Routes><Route path="/login" element={<Navigate to="/" replace />} /><Route path="/invoices/:id" element={<Paper><InvoiceView /></Paper>} /><Route path="/receipts/:id" element={<Paper><Receipt /></Paper>} /><Route path="*" element={<Pages />} /></Routes>;
 }

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { Icon } from '../components/icon.jsx';
-import { Act, Alert, Badge, Balance, BranchField, BusinessDate, Button, Card, CustomerPicker, Dialog, Doc, Field, ListFoot, ListTable, MoneyField, Page, PrintHead, readMoney, ReasonDialog, Register, ReportForm, span, Stats, StockPicker, Table, Two, useList, useSave, useSearch } from '../components/ui.jsx';
+import { Act, Alert, Badge, Balance, BranchField, BusinessDate, Button, Card, CustomerPicker, Dialog, Doc, Field, ListFoot, ListTable, MoneyField, Page, PrintHead, readMoney, ReasonDialog, Register, useTabTitle, ReportForm, span, Stats, StockPicker, Table, Two, useList, useSave, useSearch } from '../components/ui.jsx';
 import { api, query } from '../lib/api.js';
 import { COMPANY, count, dayText, dmy, fromKobo, inWords, naira, num, timeText, today } from '../lib/format.js';
 import { useSession } from '../lib/session.jsx';
@@ -145,6 +145,7 @@ export function InvoiceView() {
   const [params] = useSearchParams();
   const [copy, setCopy] = useState(['store', 'mini'].includes(params.get('copy')) ? params.get('copy') : 'customer');
   const { data: inv, error } = useQuery({ queryKey: ['/invoices', id], queryFn: () => api(`/invoices/${id}`) });
+  useTabTitle(inv && `${inv.kind === 'estimate' ? 'Estimate' : 'Invoice'} ${inv.number}`);
   const { data: groups } = useQuery({ queryKey: ['/product-groups'], queryFn: () => api('/product-groups'), enabled: copy === 'store' });
   if (error) return <Page area="Invoice" title="Invoice"><Alert>{error.message}</Alert></Page>;
   if (!inv) return <p className="loading">Loading...</p>;

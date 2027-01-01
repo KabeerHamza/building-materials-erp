@@ -17,6 +17,10 @@ export function Page({ area, title, pill, intro, actions, className = '', childr
     </div>
   );
 }
+/** Names the browser tab, and the file when a document is saved as PDF. */
+export function useTabTitle(title) {
+  useEffect(() => { if (!title) return undefined; const was = document.title; document.title = title; return () => { document.title = was; }; }, [title]);
+}
 export const Card = ({ title, intro, children, className = '', ...rest }) => (
   <section className={`card ${className}`} {...rest}>{title && <header className="card-head"><h2>{title}</h2>{intro && <p>{intro}</p>}</header>}{children}</section>
 );

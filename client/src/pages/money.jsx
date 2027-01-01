@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { Icon } from '../components/icon.jsx';
-import { Act, Alert, Badge, Balance, BranchField, BranchSelect, BusinessDate, Button, ClearButton, CustomerPicker, Dialog, Doc, Field, ListTable, MoneyBox, Page, PrintHead, readMoney, ReasonDialog, Register, ReportEmpty, ReportForm, Saved, span, Stats, Tick, Two, useBranches, useList, useSave, useSearch } from '../components/ui.jsx';
+import { Act, Alert, Badge, Balance, BranchField, BranchSelect, BusinessDate, Button, ClearButton, CustomerPicker, Dialog, Doc, Field, ListTable, MoneyBox, Page, PrintHead, readMoney, ReasonDialog, Register, useTabTitle, ReportEmpty, ReportForm, Saved, span, Stats, Tick, Two, useBranches, useList, useSave, useSearch } from '../components/ui.jsx';
 import { api } from '../lib/api.js';
 import { BANKS, COMPANY, count, dayText, dmy, inWords, naira, num, timeText, today } from '../lib/format.js';
 import { useSession } from '../lib/session.jsx';
@@ -109,6 +109,7 @@ export function Receipt() {
   const { id } = useParams();
   const mini = useSearchParams()[0].get('copy') === 'mini';
   const { data: p, error } = useQuery({ queryKey: ['/payments', id], queryFn: () => api(`/payments/${id}`) });
+  useTabTitle(p && `Receipt ${p.number}`);
   if (error) return <Page area="Payment" title="Receipt"><Alert>{error.message}</Alert></Page>;
   if (!p) return <p className="loading">Loading...</p>;
   return (
