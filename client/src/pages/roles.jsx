@@ -1,32 +1,32 @@
 import { useQuery } from '@tanstack/react-query';
-import { Check, Plus, ShieldCheck, SlidersHorizontal, User } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { MENU_ICONS } from '../components/icons.js';
-import { Alert, Button, Card, Field, Page, Saved, SearchBox, useSave } from '../components/ui.jsx';
+import { Icon, MENU_ICONS } from '../components/icon.jsx';
+import { Alert, Button, Field, Page, Saved, SearchBox, useSave } from '../components/ui.jsx';
 import { api } from '../lib/api.js';
 
+const ROLE_ICONS = [[/cash|till|account/i, 'money'], [/store|stock|ware/i, 'cubes'], [/manag|super/i, 'briefcase'], [/sale/i, 'shopping-cart'], [/audit/i, 'search']];
+const roleIcon = (role) => (role.isSuper || role.isAdmin ? 'shield' : ROLE_ICONS.find(([word]) => word.test(role.name))?.[1] ?? 'user');
 const namesOf = (staff) => staff.map((s) => s.name).join(', ');
 
 function RoleCard({ role, staff, total, active, onEdit }) {
   const granted = role.isSuper ? total : role.permissions.length;
   return (
     <article className={`role-card ${role.locked ? 'is-locked' : ''} ${active ? 'is-active' : ''}`}>
-      <div className="role-top"><i>{role.isSuper || role.isAdmin ? <ShieldCheck size={20} /> : <User size={20} />}</i><span><b>{granted}</b> / {total} menus</span></div>
+      <div className="role-top"><i><Icon size={18} name={roleIcon(role)} /></i><span><b>{granted}</b> / {total} menus</span></div>
       <h2>{role.name}</h2>
       <div className="role-meter" aria-hidden="true"><span style={{ width: `${(granted / total) * 100}%` }} /></div>
       <p className="role-people">{namesOf(staff) || 'No staff assigned'}</p>
-      {role.locked ? <p className="role-locked">{role.locked}</p> : <button type="button" className="role-edit" aria-label={`Edit permissions of ${role.name}`} onClick={onEdit}><SlidersHorizontal size={16} /> Edit permissions</button>}
+      {role.locked ? <p className="role-locked"><Icon name="info-circle" /> {role.locked}</p> : <button type="button" className="role-edit" aria-label={`Edit permissions of ${role.name}`} onClick={onEdit}><Icon name="sliders" /> Edit permissions</button>}
     </article>
   );
 }
 
 function Category({ name, items, keys, shown, onFlip }) {
-  const Icon = MENU_ICONS[name];
   const on = items.filter((p) => keys.has(p.key)).length;
   const all = on === items.length;
   return (
     <section className="card perm-card" aria-label={name}>
-      <header><span><Icon size={16} aria-hidden="true" /> {name}</span>
+      <header><span><Icon name={MENU_ICONS[name]} size={16} /> {name}</span>
         <label className="perm-all"><input type="checkbox" aria-label={`All of ${name}`} checked={all} ref={(el) => { if (el) el.indeterminate = on > 0 && !all; }} onChange={() => onFlip(items, !all)} /> All</label></header>
       {shown.map((p) => <label className="switch" key={p.key}><input type="checkbox" role="switch" checked={keys.has(p.key)} onChange={(e) => onFlip([p], e.target.checked)} /><i /><span>{p.label}</span></label>)}
     </section>
@@ -69,7 +69,7 @@ function PermissionPanel({ role, staff, permissions, onSaved, onClose }) {
       </div>
       {groups.length ? <div className="perm-grid">{groups.map((g) => <Category key={g.name} {...g} keys={f.keys} onFlip={flip} />)}</div> : <p className="empty">No menus match.</p>}
       <div className="perm-save">
-        <span role="status" className={dirty ? 'is-dirty' : ''}>{error ? <span className="owing">{error}</span> : dirty ? 'Unsaved changes' : done ? <><Check size={15} /> {done}</> : 'No changes'}</span>
+        <span role="status" className={dirty ? 'is-dirty' : ''}>{error ? <span className="owing">{error}</span> : dirty ? 'Unsaved changes' : done ? <><Icon name="check" /> {done}</> : 'No changes'}</span>
         <div>{role._id ? <Button tone="plain" disabled={!dirty} onClick={() => { setF(start); fail(''); }}>Undo changes</Button> : <Button tone="plain" onClick={onClose}>Cancel</Button>}<Button type="submit" busy={busy} disabled={!dirty}>Save permissions</Button></div>
       </div>
     </form>
@@ -94,18 +94,18 @@ export function Roles() {
   const holders = (id) => data.staff.filter((s) => s.role === id);
   return (
     <Page area="Staff / Roles & permissions" title="Assign Role" intro="Choose which menus a role can open. Permissions belong to the role, so a change applies to everyone who has it."
-      actions={<Button onClick={() => { setPerson(''); edit('new'); }}><Plus size={18} /> Add role</Button>}>
+      actions={<Button onClick={() => { setPerson(''); edit('new'); }}><Icon name="plus" /> Add role</Button>}>
       <Alert>{error?.message}</Alert>
-      {added && <Saved title={`${added} has been added`} onClose={() => setAdded('')}>Give it to someone on the Staff page.</Saved>}
+      {added && <Saved title={`${added} has been added`} onClose={() => setAdded('')}>Give it to someone on the Add Staff page.</Saved>}
       {data && <>
         <div className="role-grid">{data.roles.map((r) => <RoleCard key={r._id} role={r} staff={holders(r._id)} total={data.permissions.length} active={open === r._id} onEdit={() => { setPerson(''); edit(r._id); }} />)}</div>
-        <Card className="role-pick">
+        <div className="role-pick">
           <Field label="Or pick a staff member" as="select" value={person} onChange={(e) => pick(e.target.value)}>
             <option value="">Choose a staff member to open their role</option>
             {data.staff.map((s) => <option key={s._id} value={s._id}>{[s.name, data.roles.find((r) => r._id === s.role)?.name, s.branch?.name].filter(Boolean).join(' · ')}</option>)}
           </Field>
           {warning && <p className="owing" role="alert">{warning}</p>}
-        </Card>
+        </div>
         {role && <PermissionPanel key={open} role={role} staff={role._id ? holders(role._id) : []} permissions={data.permissions} onSaved={(r) => { if (open === 'new') setAdded(r.name); edit(r._id); }} onClose={() => setOpen('')} />}
       </>}
     </Page>

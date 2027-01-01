@@ -111,7 +111,7 @@ export async function checkout(staff, { kind, customerId, customerName, customer
 export const cartKey = (kind, customerId) => (kind === 'walkin' ? 'walkin' : `${kind}:${customerId}`);
 
 /** Estimates change nothing. Own invoices are goods taken from a partner: they credit the partner and leave stock alone. */
-export async function createDirect(staff, { kind, customerId, customerName, customerPhone, lines: items, note, staffNote }) {
+export async function createDirect(staff, { kind, customerId, customerName, customerPhone, lines: items, note, staffNote, receivedBy }) {
   const day = dayOf();
   const customer = kind === 'own' ? await accountFor(customerId, 'partner') : customerId ? await Customer.findById(customerId) : null;
   const lines = await buildLines(items);
@@ -119,7 +119,7 @@ export async function createDirect(staff, { kind, customerId, customerName, cust
   return unitOfWork(async (uow) => {
     const doc = new Invoice({
       number, kind, customer: customer?._id, customerName: customer?.name ?? customerName, customerPhone: customer?.phone ?? customerPhone,
-      lines, total: totalOf(lines), note, staffNote, staff: staff._id, branch: staff.branch._id, day,
+      lines, total: totalOf(lines), note, staffNote, receivedBy, staff: staff._id, branch: staff.branch._id, day,
     });
     if (kind === 'own') {
       const entry = await postEntry(uow, { customer: customer._id, delta: doc.total, type: 'Own invoice', ref: number, invoice: doc._id, staff: staff._id, branch: doc.branch, day });

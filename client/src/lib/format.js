@@ -5,9 +5,8 @@ const TZ = 'Africa/Lagos';
 const amount = new Intl.NumberFormat('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const whole = new Intl.NumberFormat('en-NG', { maximumFractionDigits: 2 });
 
-export const naira = (kobo) => `${kobo < 0 ? '-' : ''}₦${amount.format(Math.abs(kobo ?? 0) / 100)}`;
+export const naira = (kobo) => `${kobo < 0 ? '−' : ''}₦${amount.format(Math.abs(kobo ?? 0) / 100)}`;
 export const num = (n) => whole.format(n ?? 0);
-export const balanceText = (kobo) => (kobo < 0 ? `${naira(-kobo)} owing` : kobo > 0 ? `${naira(kobo)} credit` : naira(0));
 
 /** "1,600.50" -> 160050. Returns NaN for anything that is not an amount. */
 export function toKobo(text) {
@@ -24,8 +23,11 @@ export function typeMoney(text) {
 }
 
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
-export const dayText = (day) => (day ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`)) : '');
-export const timeText = (date) => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: TZ }).format(new Date(date));
+export const count = (n, word) => `${num(n)} ${word}${n === 1 ? '' : 's'}`;
+/** 2027-01-31 as 31-01-2027, the way the registers show dates. */
+export const dmy = (day) => (day ? day.slice(0, 10).split('-').reverse().join('-') : '-');
+export const dayText = (day) => (day ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`)) : '');
+export const timeText = (date) => new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', timeZone: TZ }).format(new Date(date));
 
 export function ranges() {
   const t = today();

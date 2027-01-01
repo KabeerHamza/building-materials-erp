@@ -200,3 +200,45 @@ test('stock pages cover every row once, in order, and stock worth adds up', asyn
   expect(sum(worth, (r) => r.cost)).toBe(sum(every, (r) => r.quantity * r.costPrice));
   expect(worth.map((r) => r.worth)).toEqual(worth.map((r) => r.worth).toSorted((a, b) => b - a));
 });
+
+test('the daily pages show today only to someone without the full reports', async () => {
+  const role = await t.m.Role.create({ name: 'Day clerk', permissions: ['expense.daily', 'audit.daily'] });
+  await t.admin.post('/api/staff').send({ name: 'Day Clerk', username: 'dayclerk', password: 'long-enough-1', role: String(role._id), branch: t.cashier.me.branch.id });
+  const clerk = await t.login('dayclerk', 'long-enough-1');
+  await t.admin.post('/api/expenses').send({ type: 'office', payee: 'Fuel stop', amount: 2500, description: 'Diesel', approvedBy: 'Manager' });
+  const year = 'from=2000-01-01&to=2099-01-01&limit=5000';
+  expect((await clerk.get(`/api/expenses?${year}`)).status).toBe(403);
+  const spent = (await clerk.get(`/api/expenses?daily=1&${year}`)).body;
+  const today = await t.m.Expense.find({ day: dayOf(), branch: t.cashier.me.branch.id }).lean();
+  expect(spent.total).toBe(today.length);
+  expect(spent.sum).toBe(today.reduce((s, e) => s + e.amount, 0));
+  const lines = (await clerk.get(`/api/reports/sales-lines?${year}`)).body.items;
+  expect(lines.every((l) => l.day === dayOf())).toBe(true);
+});
+
+test('registers sort by branch and staff names, and edited invoices have their own tab', async () => {
+  const names = async (path, pick) => (await t.admin.get(path)).body.items.map(pick);
+  const ordered = (list) => list.map((x) => x.toLowerCase()).toSorted();
+  for (const [path, pick] of [['/api/payments?limit=200&sort=staff.name', (r) => r.staff.name], ['/api/invoices?limit=200&sort=branch.name', (r) => r.branch.name], ['/api/stock?limit=200&sort=branch.name', (r) => r.branch.name], ['/api/staff?limit=200&sort=role.name', (r) => r.role.name]]) {
+    const got = await names(path, pick);
+    expect(got.length, path).toBeGreaterThan(3);
+    expect(got.map((x) => x.toLowerCase()), path).toEqual(ordered(got));
+  }
+  const first = (await t.admin.get('/api/invoices?limit=7&sort=-staff.name')).body;
+  const second = (await t.admin.get('/api/invoices?limit=7&page=2&sort=-staff.name')).body;
+  expect(new Set([...first.items, ...second.items].map((r) => r._id)).size).toBe(Math.min(14, first.total));
+
+  const edited = (await t.admin.get('/api/invoices?limit=200&status=edited')).body;
+  expect(edited.total).toBe(await t.m.Invoice.countDocuments({ 'edits.0': { $exists: true }, kind: { $ne: 'estimate' } }));
+  expect(Object.values(edited.kinds).reduce((s, k) => s + k.total, 0)).toBe(edited.active.total);
+});
+
+test('a price can be changed alone, leaving the cost price as it is', async () => {
+  const row = await t.m.Inventory.findOne({ costPrice: { $gt: 1000 } }).lean();
+  expect((await t.admin.put('/api/prices').send({ rows: [{ id: String(row._id), sellPrice: 900 }] })).status).toBe(200);
+  const now = await t.m.Inventory.findById(row._id).lean();
+  expect(now).toMatchObject({ sellPrice: 900, costPrice: row.costPrice, reorderLevel: row.reorderLevel });
+  const below = (await t.admin.get('/api/stock?level=below&limit=200')).body;
+  expect(below.items.some((r) => r._id === String(row._id))).toBe(true);
+  expect(below.total).toBe(below.stats.below);
+});

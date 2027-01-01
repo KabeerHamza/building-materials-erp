@@ -1,20 +1,20 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Banknote, CreditCard, FileText, Landmark, Layers, ListChecks, Phone, Plus, Printer, ShoppingCart, Trash2, User, Wallet, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { Ask, Balance, Button, Card, CustomerPicker, Dialog, Field, MoneyBox, Page, readMoney, StockPicker, Table, Tick, Two, useSave } from '../components/ui.jsx';
+import { Icon } from '../components/icon.jsx';
+import { Ask, Balance, Button, Card, CustomerPicker, Dialog, Field, MoneyBox, MoneyField, Page, readMoney, StockPicker, Table, Tick, Two, useSave } from '../components/ui.jsx';
 import { api, query } from '../lib/api.js';
 import { BANKS, fromKobo, naira, num, timeText } from '../lib/format.js';
 import { useCan, useSession } from '../lib/session.jsx';
 
 const KINDS = {
   regular: { area: 'Sales', title: 'Generate Invoice', intro: "Sell on account to a regular customer: the invoice is charged to the customer's balance. Stock and prices are checked as each product is added.", party: 'Regular customer', cart: true, account: 'regular', path: '/sales/new' },
-  walkin: { area: 'Sales', title: 'Walk-In Customer', intro: 'Cash and transfer sales: add the products, then enter how the customer paid. Stock and prices are checked as each product is added.', party: 'Walk-in customer', cart: true, path: '/sales/walk-in' },
+  walkin: { area: 'Sales', title: 'Walk-In-Customer', intro: "Cash and transfer sales: type the customer's name if they give one, add the products, and enter how they paid. Stock and prices are checked as each product is added.", party: 'Walk-in customer', cart: true, path: '/sales/walk-in' },
   partner: { area: 'Partners', title: 'Partner Invoice', intro: "Sell on account to a partner: the invoice is charged to the partner's balance. Stock and prices are checked as each product is added.", party: 'Partner', cart: true, account: 'partner', path: '/partners/invoice' },
-  own: { area: 'My Invoice', title: 'Own Invoice', intro: "Raise an own invoice to a partner's account. No stock is taken out of the branch.", party: 'Partner', account: 'partner', button: 'Create own invoice', note: "The total is credited to the partner's account. Your own stock does not change." },
-  estimate: { area: 'Estimate', title: 'Cost Estimate', intro: "Price a list of products for a customer. An estimate changes neither the stock nor the customer's balance.", party: 'Customer', button: 'Create estimate', note: 'An estimate is a price guide only. Nothing is sold, reserved or charged.' },
+  own: { area: 'My Invoice', title: 'Own Invoice', intro: "Raise an own invoice to a partner's account. No stock is taken out of the branch.", party: 'Partner', account: 'partner', button: 'Create own invoice', icon: 'file-text-o', received: true, note: "The total is credited to the partner's account. No stock is taken out." },
+  estimate: { area: 'Estimate', title: 'Cost Estimate', intro: "Price a list of products for a customer. An estimate changes neither the stock nor the customer's balance.", party: 'Customer', button: 'Create estimate', icon: 'calculator', note: "The estimate is saved with its own number for printing. Stock and the customer's balance stay as they are." },
 };
-const METHOD_ICON = { Cash: Banknote, Transfer: Landmark, POS: CreditCard };
+const METHOD_ICON = { Cash: 'money', Transfer: 'university', POS: 'credit-card' };
 const stockName = (s) => `${s.product.name} ${s.product.description}`.trim();
 const sumOf = (rows) => rows.reduce((sum, r) => sum + r.amount, 0);
 
@@ -26,24 +26,24 @@ function StockTag({ item }) {
 /** Product search, the card of the product chosen, then quantity and price. */
 function AddItem({ onAdd, busy }) {
   const [item, setItem] = useState(null);
-  const [qty, setQty] = useState('');
+  const [qty, setQty] = useState('1');
   const [price, setPrice] = useState('');
   const pick = (s) => { setItem(s); setPrice(fromKobo(s.sellPrice)); setQty('1'); };
   useEffect(() => { if (item) document.querySelector('.pos-add input').select(); }, [item]);
   const submit = async (e) => {
     e.preventDefault();
-    if (item && await onAdd({ item, qty: Number(qty), price: readMoney(price) })) { setItem(null); setQty(''); setPrice(''); }
+    if (item && await onAdd({ item, qty: Number(qty), price: readMoney(price) })) { setItem(null); setQty('1'); setPrice(''); }
   };
   return (
     <form className="pos-find" onSubmit={submit}>
       <StockPicker onPick={pick} value={item && stockName(item)} />
       {item
         ? <div className="prod"><h3>{stockName(item)}</h3><p>{item.group.name} · {item.product.code}</p><div className="prod-badges"><StockTag item={item} /><span className="stock-tag">Price list {naira(item.sellPrice)}</span><span className="stock-tag is-branch">{item.branch.name}</span></div></div>
-        : <p className="prod-hint">Search for a product to see its stock and price.</p>}
+        : <p className="prod-hint">Choose a product above, then enter the quantity and press Add.</p>}
       <div className="pos-add">
         <Field label="Qty" type="number" min="1" step="1" required disabled={!item} value={qty} onChange={(e) => setQty(e.target.value)} />
-        <MoneyBox label="Unit price" required disabled={!item} value={price} onChange={setPrice} />
-        <Button type="submit" busy={busy} disabled={!item}><ShoppingCart size={17} /> Add</Button>
+        <MoneyField label="Unit price (₦)" placeholder="0.00" required disabled={!item} value={price} onChange={setPrice} />
+        <Button type="submit" busy={busy} disabled={!item}><Icon name="shopping-cart" /> Add</Button>
       </div>
     </form>
   );
@@ -79,10 +79,10 @@ function MultiplePay({ total, count, credit, notes, setNotes, onClose, onConfirm
     <Dialog wide title="Multiple Pay" intro="Split the invoice across one or more payment methods. Anything left goes on the customer's account." onClose={onClose}>
       <div className="multi">
         <div>
-          <span className="advance"><Wallet size={16} aria-hidden="true" /> Advance balance <b>{naira(credit)}</b></span>
+          <span className="advance"><Icon name="google-wallet" /> Advance balance <b>{naira(credit)}</b></span>
           {rows.map((r, i) => (
             <section className="pay-card" key={r.id} aria-label={`Payment ${i + 1}`}>
-              <header>Payment {i + 1}{rows.length > 1 && <button type="button" className="icon-btn is-danger" aria-label={`Remove payment ${i + 1}`} onClick={() => setRows(rows.filter((x) => x.id !== r.id))}><Trash2 size={14} /></button>}</header>
+              <header>Payment {i + 1}{rows.length > 1 && <button type="button" className="icon-btn is-danger" aria-label={`Remove payment ${i + 1}`} onClick={() => setRows(rows.filter((x) => x.id !== r.id))}><Icon name="trash-o" /></button>}</header>
               <div>
                 <MoneyBox label="Amount" value={r.amount} onChange={(amount) => set(r.id, { amount })} />
                 <fieldset className="pay-method"><legend>Method</legend><div>{['POS', 'Cash', 'Transfer'].map((m) => <button type="button" key={m} aria-pressed={r.method === m} onClick={() => set(r.id, { method: m, bank: m === 'Cash' ? '' : r.bank })}>{m}</button>)}</div></fieldset>
@@ -90,7 +90,7 @@ function MultiplePay({ total, count, credit, notes, setNotes, onClose, onConfirm
               </div>
             </section>
           ))}
-          <div className="pay-tools"><Button tone="plain" disabled={rows.length >= 5} onClick={() => setRows([...rows, blankRow()])}><Plus size={16} /> Add payment row</Button><Button tone="plain" onClick={fill}>Pay full balance</Button><Button tone="plain" onClick={() => setRows([blankRow()])}>Clear payments</Button></div>
+          <div className="pay-tools"><Button tone="plain" disabled={rows.length >= 5} onClick={() => setRows([...rows, blankRow()])}><Icon name="plus" /> Add payment row</Button><Button tone="plain" onClick={fill}>Pay full balance</Button><Button tone="plain" onClick={() => setRows([blankRow()])}>Clear payments</Button></div>
           <div className="pay-notes">
             <Field label="Invoice note" as="textarea" rows={3} maxLength={255} hint="Printed on the invoice" value={notes.note} onChange={(e) => setNotes({ ...notes, note: e.target.value })} />
             <Field label="Staff note" as="textarea" rows={3} maxLength={255} hint="Seen by staff only" value={notes.staffNote} onChange={(e) => setNotes({ ...notes, staffNote: e.target.value })} />
@@ -131,11 +131,11 @@ function Preview({ kind, party, customer, lines, total, sale, notes, busy, onBac
   const extras = [notes.receivedBy && ['Received by', notes.receivedBy], sale.change > 0 && ['Change to return', naira(sale.change)], customer && ['Balance now', <Balance key="n" value={customer.balance} />], customer && ['Balance after', <Balance key="a" value={after} />], notes.note && ['Invoice note', notes.note], notes.staffNote && ['Staff note', notes.staffNote]].filter(Boolean);
   return (
     <Dialog wide area={K.title} title={sells ? 'Invoice preview' : 'Preview'} intro="Check it below. Nothing is saved until you press Confirm." onClose={onBack}>
-      <div className="pv-party"><span className="avatar" aria-hidden="true">{party.name[0].toUpperCase()}</span><div><small>{K.party}</small><strong>{party.name}</strong><div className="pv-chips">{party.phone && <span><Phone size={12} /> {party.phone}</span>}{customer && <span><User size={12} /> {customer.code}</span>}<span><ShoppingCart size={12} /> {num(lines.length)} {lines.length === 1 ? 'item' : 'items'}</span></div></div></div>
+      <div className="pv-party"><span className="avatar" aria-hidden="true">{party.name[0].toUpperCase()}</span><div><small>{K.party}</small><strong>{party.name}</strong><div className="pv-chips">{party.phone && <span><Icon name="phone" /> {party.phone}</span>}{customer && <span><Icon name="user" /> {customer.code}</span>}<span><Icon name="shopping-cart" /> {num(lines.length)} {lines.length === 1 ? 'item' : 'items'}</span></div></div></div>
       {sells && <section className="pv-block"><h3>Payment</h3>
-        {sale.payments.map((p, i) => { const Icon = METHOD_ICON[p.method]; return <div className="pv-pay" key={i}><i><Icon size={16} /></i><span>{[p.method, p.bank].filter(Boolean).join(' · ')}</span><b>{naira(p.amount)}</b></div>; })}
-        {advance > 0 && <div className="pv-pay"><i><Wallet size={16} /></i><span>From the customer's advance balance</span><b>{naira(advance)}</b></div>}
-        {due > 0 && <div className="pv-pay is-credit"><i><FileText size={16} /></i><span>On account</span><b>{naira(due)}</b></div>}
+        {sale.payments.map((p, i) => { return <div className="pv-pay" key={i}><i><Icon name={METHOD_ICON[p.method]} /></i><span>{[p.method, p.bank].filter(Boolean).join(' · ')}</span><b>{naira(p.amount)}</b></div>; })}
+        {advance > 0 && <div className="pv-pay"><i><Icon name="google-wallet" /></i><span>From the customer's advance balance</span><b>{naira(advance)}</b></div>}
+        {due > 0 && <div className="pv-pay is-credit"><i><Icon name="file-text-o" /></i><span>On account</span><b>{naira(due)}</b></div>}
       </section>}
       {extras.length > 0 && <dl className="pv-extras">{extras.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
       <div className="pv-total">
@@ -148,7 +148,7 @@ function Preview({ kind, party, customer, lines, total, sale, notes, busy, onBac
   );
 }
 
-const Print = ({ to, title, note }) => <Link to={to} target="_blank"><i><Printer size={18} /></i><span><strong>{title}</strong><small>{note}</small></span></Link>;
+const Print = ({ to, title, note }) => <Link to={to} target="_blank"><i><Icon name="print" /></i><span><strong>{title}</strong><small>{note}</small></span></Link>;
 function Done({ invoice, kind, change, onClose }) {
   const can = useCan();
   const { data } = useQuery({ queryKey: ['/invoices', invoice._id], queryFn: () => api(`/invoices/${invoice._id}`) });
@@ -160,7 +160,7 @@ function Done({ invoice, kind, change, onClose }) {
         <div className="prints">
           <Print to={`/invoices/${invoice._id}`} title={kind === 'estimate' ? 'Print estimate' : 'Customer invoice'} note="With prices and totals" />
           {KINDS[kind].cart && <Print to={`/invoices/${invoice._id}?copy=store`} title="Storekeeper invoice" note="Quantities only, split by store group" />}
-          {data?.payments.map((p) => (receipts ? <Print key={p._id} to={`/receipts/${p._id}`} title={`Receipt ${p.number}`} note={`${p.method} ${naira(p.amount)}`} /> : <div key={p._id}><i><Banknote size={18} /></i><span><strong>{naira(p.amount)}</strong><small>{p.method}, receipt {p.number}</small></span></div>))}
+          {data?.payments.map((p) => (receipts ? <Print key={p._id} to={`/receipts/${p._id}`} title={`Receipt ${p.number}`} note={`${p.method} ${naira(p.amount)}`} /> : <div key={p._id}><i><Icon name="money" /></i><span><strong>{naira(p.amount)}</strong><small>{p.method}, receipt {p.number}</small></span></div>))}
         </div>
         <div className="ask-actions"><Button onClick={onClose}>Start new {kind === 'walkin' ? 'walk-in sale' : name.toLowerCase()}</Button></div></div>
     </Dialog>
@@ -209,7 +209,7 @@ export function InvoiceBuilder({ kind }) {
   const cartKey = ['/cart', kind, customer?._id];
   const ready = !K.account || customer;
   const cart = useQuery({ queryKey: cartKey, queryFn: () => api(`/cart${query(target)}`), enabled: Boolean(K.cart && ready) });
-  const { data: drafts = [] } = useQuery({ queryKey: ['/cart/drafts'], queryFn: () => api('/cart/drafts'), enabled: Boolean(K.cart) });
+  const { data: drafts = [] } = useQuery({ queryKey: ['/cart/drafts'], queryFn: () => api('/cart/drafts') });
   const lines = K.cart ? (ready && cart.data) || [] : draft;
   const total = lines.reduce((sum, l) => sum + l.qty * l.price, 0);
   const credit = Math.max(0, customer?.balance ?? 0);
@@ -252,41 +252,42 @@ export function InvoiceBuilder({ kind }) {
   const tally = !total ? '' : left > 0 ? 'is-short' : left < 0 ? 'is-over' : 'is-balanced';
 
   return (
-    <Page area={K.area} title={K.title} intro={K.intro} actions={<>
-      {K.cart && <button type="button" className={`drafts-btn ${drafts.length ? 'has-drafts' : ''}`} onClick={() => setDialog('drafts')}><ListChecks size={17} /> Draft invoices <b>{drafts.length}</b></button>}
+    <Page className="is-pos" area={K.area} title={K.title} intro={K.intro} actions={<>
+      <button type="button" className={`drafts-btn ${drafts.length ? 'has-drafts' : ''}`} onClick={() => setDialog('drafts')}><Icon name="file-text-o" /> Draft invoices <b>{drafts.length}</b></button>
       <div className="head-branch"><Field label="Branch" as="select" disabled value="1"><option value="1">{user.branch.name}</option></Field></div></>}>
       <div className="pos">
         <Card>
-          {(kind === 'regular' || kind === 'walkin') && can('sales.create') && can('sales.walkin') && <div className="seg" role="group" aria-label="Kind of customer">{['regular', 'walkin'].map((k) => <button type="button" key={k} aria-pressed={k === kind} onClick={() => k !== kind && navigate(KINDS[k].path)}>{k === 'regular' ? 'Regular customer' : 'Walk-in'}</button>)}</div>}
+          {(kind === 'regular' || kind === 'walkin') && can('sales.create') && can('sales.walkin') && <div className="seg" role="group" aria-label="Kind of customer">{['regular', 'walkin'].map((k) => <button type="button" key={k} aria-pressed={k === kind} onClick={() => k !== kind && navigate(KINDS[k].path)}>{k === 'regular' ? <><Icon name="user" /> Regular customer</> : <><Icon name="shopping-bag" /> Walk-in</>}</button>)}</div>}
           {K.account
-            ? <><CustomerPicker type={K.account} value={customer} onPick={(c) => { setTold(''); setCustomer(c); }} />
+            ? <><CustomerPicker type={K.account} hint={`Search ${noun} by name, phone or ID...`} value={customer} onPick={(c) => { setTold(''); setCustomer(c); }} />
               {customer && <div className="acct"><div><span>Account balance</span><strong className={customer.balance < 0 ? 'is-neg' : ''}><Balance value={customer.balance} /></strong></div><div><span>Phone</span><strong>{customer.phone || '-'}</strong></div><div><span>{noun} ID</span><strong>{customer.code}</strong></div></div>}</>
-            : <><Field label="Customer name" maxLength={100} placeholder={kind === 'walkin' ? 'Walk-in customer' : ''} value={who.customerName} onChange={(e) => setWho({ ...who, customerName: e.target.value })} /><Field label="Phone" maxLength={30} value={who.customerPhone} onChange={(e) => setWho({ ...who, customerPhone: e.target.value })} /></>}
+            : kind === 'estimate' ? <CustomerPicker hint="Search customer by name, phone or ID..." value={who.customerName ? { name: who.customerName } : null} onText={(customerName) => setWho({ customerName, customerPhone: '' })} onPick={(c) => setWho({ customerName: c.name, customerPhone: c.phone })} />
+            : <div className="walk-name"><Field label="Customer" maxLength={100} placeholder="Walk-in customer, or type the name" hint="Leave empty to sell as Walk-in customer, or type the customer's name." value={who.customerName} onChange={(e) => setWho({ ...who, customerName: e.target.value })} /><Icon name="search" /></div>}
           <AddItem onAdd={add} busy={busy} />
         </Card>
 
         <Card>
           <div className="items-head"><h2>{kind === 'estimate' ? 'Estimate items' : 'Invoice items'}</h2>{lines.length > 0 && <span className="links">{K.cart && K.account && <button type="button" className="link" onClick={() => { setCustomer(null); setNotes(noNotes); setTold(`The sale for ${customer.name} is saved. Find it under Draft invoices.`); }}>Save as draft</button>}<button type="button" className="link is-danger" onClick={() => setDialog('clear')}>Clear items</button></span>}</div>
           {told && <p className="pos-note" role="status">{told}</p>}
-          <Lines lines={lines} extra={[{ key: 'Remove', label: '', render: (l) => <button type="button" className="icon-btn is-danger" aria-label={`Remove ${stockName(l)}`} disabled={busy} onClick={() => remove(l)}><X size={15} /></button> }]} />
+          <Lines lines={lines} extra={[{ key: 'Remove', label: '', render: (l) => <button type="button" className="icon-btn is-danger" aria-label={`Remove ${stockName(l)}`} disabled={busy} onClick={() => remove(l)}><Icon name="times" /></button> }]} />
           <div className="pos-total"><span>Total</span><strong>{naira(total)}</strong></div>
 
-          {kind === 'walkin' && <div className="till"><h3>Payment</h3>
+          {kind === 'walkin' && <div className="till"><h3>Payment</h3><p className="till-note"><Icon name="info-circle" /> <span>Enter how the customer paid. Cash, transfer and POS together must equal the total; leave a method empty if it was not used.</span></p>
             <div className="till-grid">{Object.keys(till).map((m) => <MoneyBox key={m} label={m} value={till[m]} onChange={(v) => setTill({ ...till, [m]: v })} />)}</div>
             <div className="till-grid">{['Transfer', 'POS'].filter((m) => till[m]).map((m) => <div className="till-bank" key={m}><Field label={`${m} bank`} as="select" value={banks[m]} onChange={(e) => setBanks({ ...banks, [m]: e.target.value })}><option value="">Not given</option>{BANKS.map((b) => <option key={b}>{b}</option>)}</Field></div>)}</div>
-            <div className="quick">{Object.keys(till).map((m) => <button type="button" key={m} onClick={() => setTill({ ...noTill, [m]: fromKobo(total) })}>All {m === 'POS' ? m : m.toLowerCase()}</button>)}</div>
+            <div className="quick"><span>Quick fill</span>{Object.keys(till).map((m) => <button type="button" key={m} onClick={() => setTill({ ...noTill, [m]: fromKobo(total) })}>All {m === 'POS' ? m : m.toLowerCase()}</button>)}</div>
             <div className={`tally ${tally}`} aria-live="polite"><div><span>Payments entered</span><strong>{naira(paid)}</strong></div><div><span>{left < 0 ? 'Too much by' : 'Balance to collect'}</span><strong>{naira(Math.abs(left))}</strong></div></div>
           </div>}
-          {K.cart && <Field label="Received by" required maxLength={120} placeholder="Name of the person taking the goods" value={notes.receivedBy} onChange={(e) => setNotes({ ...notes, receivedBy: e.target.value })} />}
-          {!K.cart && <Field label="Note (printed)" maxLength={255} value={notes.note} onChange={(e) => setNotes({ ...notes, note: e.target.value })} />}
+          {(K.cart || K.received) && <Field label="Received by" required={Boolean(K.cart)} maxLength={120} placeholder="Name of the person who received the goods, self for owner" value={notes.receivedBy} onChange={(e) => setNotes({ ...notes, receivedBy: e.target.value })} />}
+          
 
           {K.account && K.cart && <><div className="sale-btns">
-            <Button disabled={!lines.length || busy} onClick={() => review({ payments: [], change: 0 })}><FileText size={20} /> Credit Sale</Button>
-            <Button tone="plain" disabled={!lines.length || busy} onClick={payCash}><Banknote size={20} /> Cash</Button>
-            <Button tone="plain" disabled={!lines.length || busy} onClick={multiple}><Layers size={20} /> Multiple Pay</Button></div>
-            <p className="pos-note"><b>Credit Sale</b> puts the whole invoice on the account. <b>Cash</b> records full payment now, less any advance the {noun} has. <b>Multiple Pay</b> splits it between cash, transfer and POS.</p></>}
-          {kind === 'walkin' && <><div className="sale-btns is-one"><Button disabled={!lines.length || left !== 0 || busy} onClick={() => review({ payments: tillPayments, change: 0 })}><ShoppingCart size={20} /> Checkout</Button></div><p className="pos-note">Checkout opens when the payments add up to the total.</p></>}
-          {K.button && <><div className="sale-btns is-one"><Button disabled={!lines.length || !ready || busy} onClick={() => review({ payments: [], change: 0 })}><FileText size={20} /> {K.button}</Button></div><p className="pos-note">{K.note}</p></>}
+            <Button disabled={!lines.length || busy} onClick={() => review({ payments: [], change: 0 })}><Icon name="book" size={18} /> Credit Sale</Button>
+            <Button tone="plain" disabled={!lines.length || busy} onClick={payCash}><Icon name="money" size={18} /> Cash</Button>
+            <Button tone="plain" disabled={!lines.length || busy} onClick={multiple}><Icon name="list" size={18} /> Multiple Pay</Button></div>
+            <p className="pos-note"><Icon name="info-circle" /> <b>Credit Sale</b> charges the invoice to the {noun}'s account. <b>Cash</b> and <b>Multiple Pay</b> also record what is paid now (as Add Payment does), so only the rest stays on the account.</p></>}
+          {kind === 'walkin' && <><div className="sale-btns is-one"><Button disabled={!lines.length || left !== 0 || busy} onClick={() => review({ payments: tillPayments, change: 0 })}><Icon name="shopping-cart" size={20} /> Checkout</Button></div><p className="pos-note"><Icon name="info-circle" /> Checkout opens when the payments add up to the total.</p></>}
+          {K.button && <><div className="sale-btns"><Button disabled={!lines.length || !ready || busy} onClick={() => review({ payments: [], change: 0 })}><Icon name={K.icon} size={18} /> {K.button}</Button></div><p className="pos-note"><Icon name="info-circle" /> {K.note}</p></>}
         </Card>
       </div>
 

@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import { dayOf } from '../lib/dates.js';
 import { bad, forbidden } from '../lib/errors.js';
-import { branchMatch, can, dayRange, isAdmin, searchFilter, sortFrom } from '../lib/http.js';
+import { branchMatch, can, dayRange, holdsAny, isAdmin, searchFilter, sortFrom } from '../lib/http.js';
 import * as models from '../models/index.js';
 
 const { Customer, Inventory, Invoice, LedgerEntry, Payment, Product, ProductGroup } = models;
 export const reports = Router();
 const SALES = ['regular', 'walkin', 'partner'];
+/** The daily page alone opens today's sales only. */
+const auditRange = (req) => (holdsAny(req.staff, ['audit.summary']) ? needRange(req) : { $gte: dayOf(), $lte: dayOf() });
 const needRange = (req) => dayRange(req.query) ?? { $gte: dayOf(), $lte: dayOf() };
 
 reports.get('/dashboard', async (req, res) => {
@@ -19,8 +21,8 @@ reports.get('/dashboard', async (req, res) => {
   res.json({ payments: paid[0]?.total ?? 0, invoices, customers, products });
 });
 
-reports.get('/reports/sales-summary', can('audit.summary'), async (req, res) => {
-  const match = { ...branchMatch(req), day: needRange(req), status: 'active', kind: { $in: SALES } };
+reports.get('/reports/sales-summary', can('audit.summary', 'audit.daily'), async (req, res) => {
+  const match = { ...branchMatch(req), day: auditRange(req), status: 'active', kind: { $in: SALES } };
   const profit = { $multiply: ['$lines.qty', { $subtract: ['$lines.price', '$lines.costPrice'] }] };
   const [result] = await Invoice.aggregate([
     { $match: match },
@@ -40,12 +42,12 @@ reports.get('/reports/sales-summary', can('audit.summary'), async (req, res) => 
 });
 
 /** Every line sold, with its profit. Printing asks for the whole list, so the page size may be large. */
-reports.get('/reports/sales-lines', can('audit.summary'), async (req, res) => {
+reports.get('/reports/sales-lines', can('audit.summary', 'audit.daily'), async (req, res) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 1), 5000);
   const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
   const diff = { $subtract: ['$lines.price', '$lines.costPrice'] };
   const [result] = await Invoice.aggregate([
-    { $match: { ...branchMatch(req), day: needRange(req), status: 'active', kind: { $in: SALES } } },
+    { $match: { ...branchMatch(req), day: auditRange(req), status: 'active', kind: { $in: SALES } } },
     { $unwind: '$lines' },
     { $project: { _id: 0, invoice: '$_id', number: 1, day: 1, customerName: 1, staff: 1, name: '$lines.name', description: '$lines.description', branch: '$lines.branchName',
       cost: '$lines.costPrice', price: '$lines.price', qty: '$lines.qty', amount: '$lines.amount', diff, profit: { $multiply: ['$lines.qty', diff] } } },

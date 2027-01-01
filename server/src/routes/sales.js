@@ -4,7 +4,7 @@ import { dayOf } from '../lib/dates.js';
 import { bad, conflict, forbidden, notFound } from '../lib/errors.js';
 import { adminOnly, branchScope, can, dayRange, holdsAny, isAdmin, isId, paginate, parse, searchFilter, str, v } from '../lib/http.js';
 import { addExpense, addPayment, cancelInvoice, cartKey, checkout, createDirect, editInvoice, reversePayment } from '../lib/sales.js';
-import { CartLine, Customer, Expense, Inventory, Invoice, Payment, Product } from '../models/index.js';
+import { Branch, CartLine, Customer, Expense, Inventory, Invoice, Payment, Product, Staff } from '../models/index.js';
 
 export const sales = Router();
 
@@ -89,14 +89,18 @@ sales.get('/invoices', async (req, res) => {
   if (range) filter.day = range;
   if (isId(req.query.customer)) filter.customer = req.query.customer;
   const all = { ...filter };
+  if (isId(req.query.staff)) filter.staff = req.query.staff;
+  if (req.query.status === 'edited') filter['edits.0'] = { $exists: true };
   if (['active', 'cancelled'].includes(req.query.status)) filter.status = req.query.status;
-  const [list, sums, expenses] = await Promise.all([
-    paginate(Invoice, filter, req.query, { sortable: ['number', 'customerName', 'day', 'total'], select: '-lines -edits', populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
-    Invoice.aggregate([{ $match: castIds(all) }, { $group: { _id: '$status', total: { $sum: '$total' }, count: { $sum: 1 } } }]),
+  const [list, sums, edited, users, expenses] = await Promise.all([
+    paginate(Invoice, filter, req.query, { sortable: ['number', 'customerName', 'day', 'total', 'status', 'createdAt', 'branch.name', 'staff.name'], select: '-lines -edits.oldLines', populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
+    Invoice.aggregate([{ $match: castIds(all) }, { $group: { _id: { status: '$status', kind: '$kind' }, total: { $sum: '$total' }, count: { $sum: 1 } } }]),
+    Invoice.countDocuments({ ...all, 'edits.0': { $exists: true } }),
+    Invoice.distinct('staff', all).then((ids) => Staff.find({ _id: { $in: ids } }).select('name').sort({ name: 1 }).lean()),
     spent(req, range),
   ]);
-  const of = (status) => { const { total = 0, count = 0 } = sums.find((s) => s._id === status) ?? {}; return { total, count }; };
-  res.json({ ...list, sum: of(filter.status ?? 'active').total, active: of('active'), cancelled: of('cancelled'), expenses });
+  const of = (status, kind) => sums.filter((s) => s._id.status === status && (!kind || s._id.kind === kind)).reduce((t, s) => ({ total: t.total + s.total, count: t.count + s.count }), { total: 0, count: 0 });
+  res.json({ ...list, sum: of(filter.status === 'cancelled' ? 'cancelled' : 'active').total, active: of('active'), cancelled: of('cancelled'), edited, users, kinds: Object.fromEntries(kinds.map((k) => [k, of('active', k)])), expenses });
 });
 /** Money spent in the same dates and branches, for the cards above a register. */
 async function spent(req, range) {
@@ -138,7 +142,7 @@ sales.get('/payments', can('payment.list', 'payment.daily', 'payment.create', 'p
   const all = { ...branchScope(req), ...(range && { day: range }), customerType: { $in: asked.length ? asked.filter((t) => open.includes(t)) : open } };
   const filter = { ...all, ...searchFilter(req.query.q, ['number', 'customerName', 'invoiceNumber', 'bank']), ...TAB[req.query.tab] };
   const [list, groups, accounts, expenses] = await Promise.all([
-    paginate(Payment, filter, req.query, { sortable: ['number', 'customerName', 'amount', 'bank', 'createdAt'], populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
+    paginate(Payment, filter, req.query, { sortable: ['number', 'customerName', 'customerType', 'amount', 'bank', 'method', 'day', 'createdAt', 'branch.name', 'staff.name'], populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
     Payment.aggregate([{ $match: castIds(all) }, { $group: { _id: { method: '$method', status: '$status' }, total: { $sum: '$amount' }, count: { $sum: 1 } } }]),
     Payment.distinct('customer', { ...all, status: 'active' }),
     spent(req, range),
@@ -168,19 +172,27 @@ sales.post('/expenses', async (req, res) => {
   res.status(201).json(await addExpense(req.staff, body));
 });
 sales.get('/expenses', async (req, res) => {
-  const types = Object.keys(EXPENSE).filter((t) => (holds(req, 'expense.list') || holds(req, EXPENSE[t])) && (!EXPENSE[req.query.type] || t === req.query.type));
-  if (!types.length) throw forbidden();
-  const filter = { ...branchScope(req), type: { $in: types }, ...searchFilter(req.query.q, ['number', 'payee', 'description']) };
-  const range = dayRange(req.query);
-  if (range) filter.day = range;
   const day = dayOf();
-  const since = (from) => Expense.aggregate([{ $match: castIds({ ...branchScope(req), type: { $in: types }, day: { $gte: from, $lte: day } }) }, { $group: { _id: null, total: { $sum: '$amount' } } }]);
-  const [list, sum, today, month] = await Promise.all([
-    paginate(Expense, filter, req.query, { sortable: ['number', 'day', 'payee', 'description', 'amount'], populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }] }),
-    Expense.aggregate([{ $match: castIds(filter) }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-    since(day), since(`${day.slice(0, 8)}01`),
+  // Someone with only the daily page sees every kind, but today's alone.
+  const onlyToday = !holds(req, 'expense.list') && holds(req, 'expense.daily') && req.query.daily;
+  const types = Object.keys(EXPENSE).filter((t) => (holds(req, 'expense.list') || onlyToday || holds(req, EXPENSE[t])) && (!EXPENSE[req.query.type] || t === req.query.type));
+  if (!types.length) throw forbidden();
+  const base = { ...branchScope(req), type: { $in: types } };
+  if (isId(req.query.customer)) base.customer = req.query.customer;
+  const range = onlyToday || req.query.daily || req.query.tab === 'today' ? { $gte: day, $lte: day } : dayRange(req.query);
+  const filter = { ...base, ...searchFilter(req.query.q, ['number', 'payee', 'description', 'approvedBy']), ...(range && { day: range }) };
+  const sum = (match, by = null) => Expense.aggregate([{ $match: castIds(match) }, { $group: { _id: by, total: { $sum: '$amount' }, count: { $sum: 1 } } }]);
+  const one = async (match) => { const [{ total = 0, count = 0 } = {}] = await sum(match); return { total, count }; };
+  const [list, listed, today, month, all, kinds, branches] = await Promise.all([
+    paginate(Expense, filter, req.query, { sortable: ['number', 'day', 'type', 'payee', 'description', 'amount', 'approvedBy', 'createdAt', 'branch.name', 'staff.name'], populate: [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }, { path: 'customer', select: 'code' }] }),
+    one(filter), one({ ...base, day }), one({ ...base, day: { $gte: `${day.slice(0, 8)}01`, $lte: day } }), onlyToday ? null : Expense.countDocuments(base),
+    sum({ ...base, ...(range && { day: range }) }, '$type'), sum({ ...base, type: 'office', day }, '$branch'),
   ]);
-  res.json({ ...list, sum: sum[0]?.total ?? 0, today: today[0]?.total ?? 0, month: month[0]?.total ?? 0 });
+  const names = new Map((await Branch.find({ _id: { $in: branches.map((b) => b._id) } }).select('name').lean()).map((b) => [String(b._id), b.name]));
+  res.json({
+    ...list, sum: listed.total, today: today.total, month: month.total, counts: { all, today: today.count, month: month.count },
+    kinds: Object.fromEntries(kinds.map((k) => [k._id, { total: k.total, count: k.count }])), branches: branches.map((b) => ({ name: names.get(String(b._id)), total: b.total })),
+  });
 });
 
 /** find() converts id strings by itself; aggregate() does not. */

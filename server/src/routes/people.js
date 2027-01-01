@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { bad, forbidden, notFound } from '../lib/errors.js';
 import { can, dayRange, holdsAny, paginate, parse, searchFilter, str, v, isId } from '../lib/http.js';
 import { postEntry } from '../lib/ledger.js';
-import { codeNumber } from '../lib/numbers.js';
+import { codeNumber, peekCode } from '../lib/numbers.js';
 import { debitPartner } from '../lib/sales.js';
-import { dayOf } from '../lib/dates.js';
+import { dayOf, monthStart } from '../lib/dates.js';
 import { unitOfWork } from '../lib/uow.js';
 import { Branch, Customer, LedgerEntry, Payment, Role, Staff } from '../models/index.js';
 import { ALL_KEYS, PERMISSIONS } from '../permissions.js';
@@ -29,15 +29,19 @@ people.get('/customers', async (req, res) => {   // every signed-in role needs t
   if (req.query.active === 'true') filter.active = true;
   if (req.query.balance === 'negative') filter.balance = { $lt: 0 };
   if (req.query.balance === 'positive') filter.balance = { $gte: 0 };
-  res.json(await paginate(Customer, filter, req.query, { sort: { name: 1, _id: 1 }, sortable: ['name', 'phone', 'balance', 'createdAt'] }));
+  res.json(await paginate(Customer, filter, req.query, { sort: { name: 1, _id: 1 }, sortable: ['name', 'phone', 'address', 'balance', 'createdAt'] }));
 });
 /** Totals for the cards above the customer and partner registers. */
 people.get('/customers/summary', async (req, res) => {
   const type = req.query.type === 'partner' ? 'partner' : 'regular';
   if (!holdsAny(req.staff, [`${type === 'partner' ? 'partner' : 'customer'}.list`, `${type === 'partner' ? 'partner' : 'customer'}.create`])) throw forbidden();
-  const rows = await Customer.aggregate([{ $match: { type } }, { $group: { _id: { $lt: ['$balance', 0] }, count: { $sum: 1 }, total: { $sum: '$balance' } } }]);
+  const [rows, opened, next] = await Promise.all([
+    Customer.aggregate([{ $match: { type } }, { $group: { _id: { $lt: ['$balance', 0] }, count: { $sum: 1 }, total: { $sum: '$balance' } } }]),
+    Customer.countDocuments({ type, createdAt: { $gte: monthStart() } }),
+    peekCode(type === 'partner' ? 'PT' : 'C'),
+  ]);
   const of = (negative) => { const { count = 0, total = 0 } = rows.find((r) => r._id === negative) ?? {}; return { count, total }; };
-  res.json({ negative: of(true), positive: of(false) });
+  res.json({ negative: of(true), positive: of(false), opened, next });
 });
 people.get('/customers/:id', async (req, res) => {
   const customer = await Customer.findById(req.params.id).lean();
@@ -76,7 +80,7 @@ people.get('/partners/debits', can('own.debit'), async (req, res) => {
   if (req.query.tab === 'today') filter.day = dayOf();
   const sum = (day) => LedgerEntry.aggregate([{ $match: { ...base, day } }, { $group: { _id: null, n: { $sum: 1 }, total: { $sum: { $multiply: ['$delta', -1] } } } }]).then(([r]) => ({ n: r?.n ?? 0, total: r?.total ?? 0 }));
   const [list, all, today, month, partners] = await Promise.all([
-    paginate(LedgerEntry, filter, req.query, { sortable: ['day', 'ref', 'note', 'delta'], populate: [{ path: 'customer', select: 'name code' }, { path: 'branch', select: 'name' }, { path: 'staff', select: 'name' }] }),
+    paginate(LedgerEntry, filter, req.query, { sortable: ['day', 'ref', 'note', 'delta', 'customer.name', 'branch.name', 'staff.name'], populate: [{ path: 'customer', select: 'name code' }, { path: 'branch', select: 'name' }, { path: 'staff', select: 'name' }] }),
     LedgerEntry.countDocuments(base), sum(dayOf()), sum({ $gte: `${dayOf().slice(0, 8)}01` }), Customer.countDocuments({ type: 'partner' }),
   ]);
   res.json({ ...list, all, today, month, partners });
@@ -122,6 +126,11 @@ function mayUseLedger(req, type) {
 /* ---------- Branches ---------- */
 const branchBody = z.object({ name: v.name, head: v.text, state: v.text, address: v.text, open: z.boolean().default(true) });
 people.get('/branches', async (req, res) => res.json(await Branch.find().sort({ name: 1 }).lean()));
+/** How many people can sign in at each branch. */
+people.get('/branches/staff', can('settings.branches'), async (req, res) => {
+  const rows = await Staff.aggregate([{ $match: { active: true } }, { $group: { _id: '$branch', n: { $sum: 1 } } }]);
+  res.json(Object.fromEntries(rows.map((r) => [r._id, r.n])));
+});
 people.post('/branches', can('settings.branches'), async (req, res) => res.status(201).json(await Branch.create(parse(branchBody, req.body))));
 people.put('/branches/:id', can('settings.branches'), async (req, res) => {
   const body = parse(branchBody, req.body);
@@ -149,15 +158,16 @@ async function staffTarget(req) {
   if (!outranks(req.staff.role, target.role)) throw forbidden('That person has more access than you.');
   return target;
 }
-people.get('/staff', can('staff.manage'), async (req, res) => {
-  const filter = searchFilter(req.query.q, ['name', 'username', 'code']);
+people.get('/staff', can('staff.manage', 'staff.reset', 'staff.suspend'), async (req, res) => {
+  const filter = searchFilter(req.query.q, ['name', 'username', 'code', 'phone']);
   if (['yes', 'no'].includes(req.query.active)) filter.active = req.query.active === 'yes';
   if (isId(req.query.role)) filter.role = req.query.role;
   const admins = await Role.find({ $or: [{ isAdmin: true }, { isSuper: true }] }).distinct('_id');
-  const [list, all, active, admin] = await Promise.all([paginate(Staff, filter, req.query, {
-    sort: { name: 1 }, sortable: ['name', 'username', 'phone'], populate: [{ path: 'role', select: 'name isSuper' }, { path: 'branch', select: 'name' }],
-  }), Staff.countDocuments(), Staff.countDocuments({ active: true }), Staff.countDocuments({ role: { $in: admins } })]);
-  res.json({ ...list, counts: { all, active, suspended: all - active, admin } });
+  const [list, all, active, admin, next, held] = await Promise.all([paginate(Staff, filter, req.query, {
+    sort: { name: 1 }, sortable: ['name', 'username', 'phone', 'address', 'active', 'createdAt', 'role.name', 'branch.name'], populate: [{ path: 'role', select: 'name isSuper isAdmin' }, { path: 'branch', select: 'name' }],
+  }), Staff.countDocuments(), Staff.countDocuments({ active: true }), Staff.countDocuments({ role: { $in: admins } }), peekCode('S', 3),
+  Staff.aggregate([{ $group: { _id: '$role', n: { $sum: 1 } } }, { $lookup: { from: 'roles', localField: '_id', foreignField: '_id', as: 'r' } }, { $project: { n: 1, name: { $first: '$r.name' } } }, { $sort: { name: 1 } }])]);
+  res.json({ ...list, counts: { all, active, suspended: all - active, admin }, ranks: held, next });
 });
 people.post('/staff', can('staff.manage'), async (req, res) => {
   const { password, ...body } = parse(staffBody.extend({ password: passwordRule }), req.body);
@@ -168,15 +178,23 @@ people.post('/staff', can('staff.manage'), async (req, res) => {
 });
 people.put('/staff/:id', can('staff.manage'), async (req, res) => {
   const target = await staffTarget(req);
-  const body = parse(staffBody.extend({ active: z.boolean() }), req.body);
+  const body = parse(staffBody, req.body);
   await checkRole(req, body.role);
   if (!await Branch.exists({ _id: body.branch })) throw bad('Select a branch.');
-  if (String(target._id) === String(req.staff._id) && (!body.active || body.role !== String(target.role._id))) throw bad('You cannot suspend yourself or change your own role.');
+  if (String(target._id) === String(req.staff._id) && body.role !== String(target.role._id)) throw bad('You cannot change your own role.');
   target.set(body);
   await target.save();
   res.json({ ok: true });
 });
-people.post('/staff/:id/password', can('staff.manage'), async (req, res) => {
+people.put('/staff/:id/active', can('staff.suspend'), async (req, res) => {
+  const target = await staffTarget(req);
+  const { active } = parse(z.object({ active: z.boolean() }), req.body);
+  if (!active && String(target._id) === String(req.staff._id)) throw bad('You cannot suspend yourself.');
+  target.active = active;
+  await target.save();
+  res.json({ ok: true });
+});
+people.post('/staff/:id/password', can('staff.reset'), async (req, res) => {
   const target = await staffTarget(req);
   target.passwordHash = await hashPassword(parse(z.object({ password: passwordRule }), req.body).password);
   await target.save();

@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { expect, test } from 'vitest';
+import { upgrade } from '../src/upgrade.js';
 import { useApp } from './setup.js';
 
 const t = useApp();
@@ -67,7 +68,7 @@ test('suspending someone ends their access at once', async () => {
   const { body } = await t.admin.post('/api/staff').send({ ...person, password: 'long-enough-1' });
   const agent = await t.login('zanele', 'long-enough-1');
   expect((await agent.get('/api/auth/me')).status).toBe(200);
-  expect((await t.admin.put(`/api/staff/${body.id}`).send({ ...person, active: false })).status).toBe(200);
+  expect((await t.admin.put(`/api/staff/${body.id}/active`).send({ active: false })).status).toBe(200);
   expect((await agent.get('/api/auth/me')).status).toBe(401);
 });
 
@@ -89,4 +90,34 @@ test('supply adds stock and updates prices; reports read back', async () => {
   const customer = await t.m.Customer.findOne({ ledgerSeq: { $gt: 3 } });
   const ledger = (await t.admin.get(`/api/customers/${customer.id}/ledger`)).body;
   expect(ledger.closing).toBe(customer.balance);
+});
+
+test('each staff page opens with its own permission', async () => {
+  const role = await t.m.Role.create({ name: 'Help desk', permissions: ['staff.reset'] });
+  const branch = t.cashier.me.branch.id;
+  const add = (username, roleId) => t.admin.post('/api/staff').send({ name: 'Desk Person', username, password: 'long-enough-1', role: String(roleId), branch });
+  await add('desk', role._id);
+  const { body: { id } } = await add('helped', role._id);
+  const desk = await t.login('desk', 'long-enough-1');
+  expect(desk.me.menu.map((m) => m.path)).toEqual(['/staff/reset']);
+  expect((await desk.get('/api/staff')).status).toBe(200);
+  expect((await desk.post(`/api/staff/${id}/password`).send({ password: 'changed-it-1' })).status).toBe(200);
+  await t.login('helped', 'changed-it-1');
+  expect((await desk.put(`/api/staff/${id}/active`).send({ active: false })).status).toBe(403);
+  const own = t.admin.me.id;
+  expect((await t.admin.put(`/api/staff/${own}/active`).send({ active: false })).status).toBe(400);
+  expect((await desk.post('/api/staff').send({})).status).toBe(403);
+});
+
+test('an older database gets the new pages once, for the roles that had them', async () => {
+  const make = (name, permissions) => t.m.Role.create({ name, permissions });
+  const [keeper, clerk] = [await make('Old keeper', ['inventory.supply', 'inventory.prices']), await make('Old clerk', ['sales.create'])];
+  await upgrade();
+  const keys = async (r) => [...(await t.m.Role.findById(r._id)).permissions].sort();
+  const full = ['inventory.prices', 'inventory.prices.audit', 'inventory.prices.product', 'inventory.supply', 'inventory.supply.batch'];
+  expect(await keys(keeper)).toEqual(full);
+  expect(await keys(clerk)).toEqual(['sales.create']);
+  await t.m.Role.updateOne({ _id: keeper._id }, { $pull: { permissions: 'inventory.supply.batch' } });
+  await upgrade();
+  expect(await keys(keeper)).not.toContain('inventory.supply.batch');
 });

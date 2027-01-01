@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import App from './App.jsx';
 import { SessionProvider } from './lib/session.jsx';
+import 'font-awesome/css/font-awesome.min.css';
 import './styles.css';
 
 const client = new QueryClient({ defaultOptions: { queries: {

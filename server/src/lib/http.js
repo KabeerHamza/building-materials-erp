@@ -28,11 +28,32 @@ export function sortFrom(query, allowed = [], fallback = { _id: -1 }) {
   return allowed.includes(field) ? { [field]: minus ? -1 : 1, _id: -1 } : fallback;
 }
 
+/** The ids of one page, sorted by a name in another collection, such as 'branch.name'. */
+export async function pageByRef(Model, filter, [path, way], skip, limit) {
+  const [local, field] = path.split('.');
+  const from = mongoose.model(Model.schema.path(local).options.ref).collection.name;
+  const rows = await Model.aggregate([
+    { $match: Model.find(filter).cast(Model, { ...filter }) }, { $project: { [local]: 1 } },
+    { $lookup: { from, localField: local, foreignField: '_id', as: 'r', pipeline: [{ $project: { [field]: 1 } }] } },
+    { $project: { at: { $toLower: { $first: `$r.${field}` } } } }, { $sort: { at: way, _id: -1 } }, { $skip: skip }, { $limit: limit },
+  ], { allowDiskUse: true });
+  return rows.map((r) => r._id);
+}
+
 export async function paginate(Model, filter, query, { sort = { _id: -1 }, sortable = [], populate = [], select } = {}) {
   const limit = Math.min(Math.max(parseInt(query.limit, 10) || 25, 1), 200);
   const page = Math.max(parseInt(query.page, 10) || 1, 1);
+  const order = sortFrom(query, sortable, sort);
+  const byRef = Object.entries(order).find(([path]) => path.includes('.'));
+  const read = (where) => Model.find(where).populate(populate).select(select ?? '').lean();
+  const list = async () => {
+    if (!byRef) return read(filter).sort(order).skip((page - 1) * limit).limit(limit);
+    const ids = await pageByRef(Model, filter, byRef, (page - 1) * limit, limit);
+    const at = new Map(ids.map((id, i) => [String(id), i]));
+    return (await read({ _id: { $in: ids } })).sort((a, b) => at.get(String(a._id)) - at.get(String(b._id)));
+  };
   const [items, total] = await Promise.all([
-    Model.find(filter).sort(sortFrom(query, sortable, sort)).skip((page - 1) * limit).limit(limit).populate(populate).select(select ?? '').lean(),
+    list(),
     Model.countDocuments(filter),
   ]);
   return { items, total, page, limit };

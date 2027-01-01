@@ -12,3 +12,6 @@ export const addDays = (day, n) => {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 };
+
+/** The moment this month began in Lagos, which is always one hour ahead of UTC. */
+export const monthStart = () => new Date(Date.parse(`${dayOf().slice(0, 8)}01T00:00:00Z`) - 3600000);

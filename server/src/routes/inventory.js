@@ -2,8 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import { bad, conflict, notFound } from '../lib/errors.js';
-import { adminOnly, branchMatch, branchScope, can, dayRange, holdsAny, isAdmin, isId, paginate, parse, searchFilter, sortFrom, storeOf, str, v } from '../lib/http.js';
-import { dayOf } from '../lib/dates.js';
+import { adminOnly, branchMatch, branchScope, can, dayRange, holdsAny, isAdmin, isId, pageByRef, paginate, parse, searchFilter, sortFrom, storeOf, str, v } from '../lib/http.js';
+import { dayOf, monthStart } from '../lib/dates.js';
 import { codeNumber, dailyNumber, peekCode } from '../lib/numbers.js';
 import { moveStock } from '../lib/stock.js';
 import { unitOfWork } from '../lib/uow.js';
@@ -79,7 +79,7 @@ inventory.get('/products', async (req, res) => {
   if (req.query.active === 'true' || tab === 'active') filter.active = true;
   if (tab === 'inactive') filter.active = false;
   if (tab === 'here' || tab === 'never') filter._id = { [tab === 'here' ? '$in' : '$nin']: await Inventory.distinct('product', { branch: storeOf(req) }) };
-  const list = await paginate(Product, filter, req.query, { sort: { name: 1, _id: 1 }, sortable: ['name', 'createdAt'], populate: [{ path: 'group', select: 'name' }] });
+  const list = await paginate(Product, filter, req.query, { sort: { name: 1, _id: 1 }, sortable: ['name', 'createdAt', 'active', 'group.name'], populate: [{ path: 'group', select: 'name' }] });
   if (req.query.stock) {   // what one store holds of each product, and at what price
     const rows = await Inventory.find({ branch: storeOf(req), product: { $in: list.items.map((p) => p._id) } }).select(`product quantity sellPrice ${isAdmin(req.staff) ? 'costPrice' : ''}`).lean();
     const held = new Map(rows.map((r) => [String(r.product), r]));
@@ -88,10 +88,9 @@ inventory.get('/products', async (req, res) => {
   res.json(list);
 });
 inventory.get('/products/summary', can('inventory.products'), async (req, res) => {
-  const monthStart = new Date(Date.parse(`${dayOf().slice(0, 8)}01T00:00:00Z`) - 3600000);   // midnight in Lagos
   const [all, active, here, groups, added, next] = await Promise.all([
     Product.countDocuments(), Product.countDocuments({ active: true }), Inventory.countDocuments({ branch: req.staff.branch._id }),
-    ProductGroup.countDocuments(), Product.countDocuments({ createdAt: { $gte: monthStart } }), peekCode('PR'),
+    ProductGroup.countDocuments(), Product.countDocuments({ createdAt: { $gte: monthStart() } }), peekCode('PR'),
   ]);
   res.json({ all, active, inactive: all - active, here, never: all - here, groups, added, next });
 });
@@ -147,13 +146,19 @@ inventory.get('/stock', async (req, res) => {
   const admin = isAdmin(req.staff);
   const { match, filter } = await stockScope(req);
   const isLow = { $and: [{ $gt: ['$quantity', 0] }, { $lte: ['$quantity', '$reorderLevel'] }] };
-  const level = { out: { quantity: 0 }, low: { $expr: isLow }, in: { $expr: { $gt: ['$quantity', '$reorderLevel'] } } }[req.query.level];
+  const isBelow = { $lt: ['$sellPrice', '$costPrice'] };
+  const level = { out: { quantity: 0 }, low: { $expr: isLow }, in: { $expr: { $gt: ['$quantity', '$reorderLevel'] } }, ...(admin && { below: { $expr: isBelow } }) }[req.query.level];
   const one = (cond) => ({ $sum: { $cond: [cond, 1, 0] } });
   const rows = { ...match, ...level };
   const find = (where) => Inventory.find(where).select(`product branch quantity reorderLevel sellPrice ${admin ? 'costPrice' : ''}`)
     .populate([{ path: 'product', select: 'code name description group', populate: { path: 'group', select: 'name' } }, { path: 'branch', select: 'name' }]).lean();
   const list = async () => {
-    const sort = sortFrom(req.query, ['product.name', 'quantity', 'sellPrice', ...(admin ? ['costPrice'] : [])], null);
+    const sort = sortFrom(req.query, ['product.name', 'branch.name', 'quantity', 'sellPrice', ...(admin ? ['costPrice'] : [])], null);
+    if (sort?.['branch.name']) {
+      const ids = await pageByRef(Inventory, rows, ['branch.name', sort['branch.name']], skip, limit);
+      const order = new Map(ids.map((id, i) => [String(id), i]));
+      return (await find({ _id: { $in: ids } })).sort((x, y) => order.get(String(x._id)) - order.get(String(y._id)));
+    }
     if (sort && !sort['product.name']) return find(rows).sort(sort).skip(skip).limit(limit);
     const { where, order, from } = await pageByProduct(rows, filter, sort?.['product.name'] ?? 1, skip, limit);
     const at = (r) => order.get(String(r.product._id));
@@ -164,7 +169,7 @@ inventory.get('/stock', async (req, res) => {
     list(),
     Inventory.aggregate([{ $match: match }, { $group: {
       _id: null, all: { $sum: 1 }, low: one(isLow), out: one({ $eq: ['$quantity', 0] }),
-      ...(admin && { cost: { $sum: { $multiply: ['$quantity', '$costPrice'] } }, worth: { $sum: { $multiply: ['$quantity', '$sellPrice'] } } }),
+      ...(admin && { below: one(isBelow), cost: { $sum: { $multiply: ['$quantity', '$costPrice'] } }, worth: { $sum: { $multiply: ['$quantity', '$sellPrice'] } } }),
     } }]),
     level ? Inventory.countDocuments(rows) : null,
   ]);
@@ -178,7 +183,7 @@ inventory.get('/stock/alerts', async (req, res) => {
   res.json({ out, low });
 });
 
-inventory.get('/supply/summary', can('inventory.supply'), async (req, res) => {
+inventory.get('/supply/summary', can('inventory.supply.batch'), async (req, res) => {
   const match = { ...branchMatch(req), type: 'Supply' };
   const [[month], last, groups] = await Promise.all([
     StockMove.aggregate([{ $match: { ...match, day: { $gte: `${dayOf().slice(0, 8)}01` } } }, { $group: { _id: '$ref', units: { $sum: '$delta' } } }, { $group: { _id: null, batches: { $sum: 1 }, units: { $sum: '$units' } } }]),
@@ -189,7 +194,7 @@ inventory.get('/supply/summary', can('inventory.supply'), async (req, res) => {
 });
 const supplyLine = z.object({ product: v.id, qty: v.qty, costPrice: v.money, sellPrice: v.money });
 const supplyBody = z.object({ branch: v.id, waybill: v.text, lines: z.array(supplyLine).min(1, 'add at least one product.').max(200) });
-inventory.post('/supply', can('inventory.supply'), async (req, res) => {
+inventory.post('/supply', can('inventory.supply', 'inventory.supply.batch'), async (req, res) => {
   const body = parse(supplyBody, req.body);
   if (!isAdmin(req.staff) && body.branch !== String(req.staff.branch._id)) throw bad('You can only add supply to your own branch.');
   if (!await Branch.exists({ _id: body.branch })) throw bad('Select a branch.');
@@ -234,8 +239,9 @@ inventory.post('/stock/count', can('inventory.adjust'), async (req, res) => {
   res.json({ updated: found.length });
 });
 
-inventory.put('/prices', can('inventory.prices'), adminOnly, async (req, res) => {
-  const { rows } = parse(z.object({ rows: z.array(z.object({ id: v.id, costPrice: v.price, sellPrice: v.money, reorderLevel: z.number().int().min(0).max(1e6) })).min(1).max(200) }), req.body);
+/** A price left out stays as it is. */
+inventory.put('/prices', can('inventory.prices', 'inventory.prices.product', 'inventory.prices.audit'), adminOnly, async (req, res) => {
+  const { rows } = parse(z.object({ rows: z.array(z.object({ id: v.id, costPrice: v.price.optional(), sellPrice: v.money, reorderLevel: z.number().int().min(0).max(1e6).optional() })).min(1).max(200) }), req.body);
   const result = await Inventory.bulkWrite(rows.map(({ id, ...set }) => ({ updateOne: { filter: { _id: id }, update: { $set: set } } })));
   res.json({ updated: result.modifiedCount });
 });
@@ -256,7 +262,7 @@ inventory.get('/stock-moves', can('inventory.ledger', 'inventory.logs', 'invento
   const filter = !supply && MOVES.includes(req.query.tab) ? { ...base, type: req.query.tab } : base;
   const admin = isAdmin(req.staff);
   const [list, types, [moved], today, staff] = await Promise.all([
-    paginate(StockMove, filter, req.query, { select: admin ? '' : '-costPrice', sortable: ['day', 'ref', 'delta', 'sellPrice', ...(admin ? ['costPrice'] : [])],
+    paginate(StockMove, filter, req.query, { select: admin ? '' : '-costPrice', sortable: ['day', 'ref', 'delta', 'type', 'sellPrice', 'product.name', 'branch.name', 'staff.name', ...(admin ? ['costPrice'] : [])],
       populate: [{ path: 'product', select: 'name description code group', populate: { path: 'group', select: 'name' } }, { path: 'branch', select: 'name' }, { path: 'staff', select: 'name' }] }),
     StockMove.aggregate([{ $match: base }, { $group: { _id: '$type', n: { $sum: 1 }, in: { $sum: { $max: ['$delta', 0] } }, out: { $sum: { $min: ['$delta', 0] } }, value: { $sum: { $multiply: ['$delta', { $ifNull: ['$costPrice', 0] }] } } } }]),
     StockMove.aggregate([{ $match: base }, { $group: { _id: '$product' } }, { $count: 'n' }]),
