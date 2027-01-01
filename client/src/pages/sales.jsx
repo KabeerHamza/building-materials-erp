@@ -2,9 +2,9 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { Icon } from '../components/icon.jsx';
-import { Act, Alert, Badge, Balance, BranchField, BusinessDate, Button, Card, CustomerPicker, Dialog, Doc, Field, ListFoot, ListTable, MoneyField, Page, PrintHead, readMoney, ReasonDialog, Register, useTabTitle, ReportForm, span, Stats, StockPicker, Table, Two, useList, useSave, useSearch } from '../components/ui.jsx';
+import { Act, Alert, Badge, Balance, BranchField, BusinessDate, Button, Card, CustomerPicker, Dialog, Doc, Field, Letterhead, ListFoot, ListTable, MoneyField, Page, PrintHead, readMoney, ReasonDialog, Register, useTabTitle, ReportForm, span, Stats, StockPicker, Table, Two, useList, useSave, useSearch } from '../components/ui.jsx';
 import { api, query } from '../lib/api.js';
-import { COMPANY, count, dayText, dmy, fromKobo, inWords, naira, num, timeText, today } from '../lib/format.js';
+import { count, dayText, dmy, fromKobo, inWords, naira, num, timeText, today } from '../lib/format.js';
 import { useSession } from '../lib/session.jsx';
 
 const SOLD = ['regular', 'walkin', 'partner'];
@@ -133,10 +133,6 @@ function EditDialog({ invoice, onClose }) {
     </Dialog>
   );
 }
-
-const Letterhead = ({ branch, children }) => (
-  <header className="letterhead"><img src="/logo.svg" alt="" width="64" height="64" /><div><h2>{COMPANY.name}</h2><p>{COMPANY.tagline}</p><p>{branch?.name} branch, {branch?.address}, {branch?.state} · {COMPANY.phone}</p></div><div className="doc-no">{children}</div></header>
-);
 
 export function InvoiceView() {
   const { id } = useParams();

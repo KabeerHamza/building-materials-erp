@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { Icon } from '../components/icon.jsx';
-import { Act, Alert, Badge, Balance, BranchField, BranchSelect, BusinessDate, Button, ClearButton, CustomerPicker, Dialog, Doc, Field, ListTable, MoneyBox, Page, PrintHead, readMoney, ReasonDialog, Register, useTabTitle, ReportEmpty, ReportForm, Saved, span, Stats, Tick, Two, useBranches, useList, useSave, useSearch } from '../components/ui.jsx';
+import { Act, Alert, Badge, Balance, BranchField, BranchSelect, BusinessDate, Button, ClearButton, CustomerPicker, Dialog, Doc, Field, Letterhead, ListTable, MoneyBox, Page, PrintHead, readMoney, ReasonDialog, Register, useTabTitle, ReportEmpty, ReportForm, Saved, span, Stats, Table, Tick, Two, useBranches, useList, useSave, useSearch } from '../components/ui.jsx';
 import { api } from '../lib/api.js';
 import { BANKS, COMPANY, count, dayText, dmy, inWords, naira, num, timeText, today } from '../lib/format.js';
 import { useSession } from '../lib/session.jsx';
@@ -107,21 +107,32 @@ export function Payments({ mode }) {
 
 export function Receipt() {
   const { id } = useParams();
-  const mini = useSearchParams()[0].get('copy') === 'mini';
+  const [mini, setMini] = useState(useSearchParams()[0].get('copy') === 'mini');
   const { data: p, error } = useQuery({ queryKey: ['/payments', id], queryFn: () => api(`/payments/${id}`) });
   useTabTitle(p && `Receipt ${p.number}`);
   if (error) return <Page area="Payment" title="Receipt"><Alert>{error.message}</Alert></Page>;
   if (!p) return <p className="loading">Loading...</p>;
+  const title = p.amount < 0 ? 'Refund' : 'Payment receipt';
+  const when = `${dayText(p.day)}, ${timeText(p.createdAt)}`;
+  const method = [p.method, p.bank].filter(Boolean).join(', ');
+  const balances = p.customer && <><div><dt>Balance before</dt><dd><Balance value={p.balanceBefore} /></dd></div><div><dt>Balance after</dt><dd><Balance value={p.balanceAfter} /></dd></div></>;
+  const facts = (list) => list.filter(Boolean).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>);
   return (
-    <Page area="Payment" title={`Receipt ${p.number}`} actions={<Button onClick={() => window.print()}><Icon name="print" /> Print</Button>}>
-      <article className={`paper is-receipt ${mini ? 'is-mini' : ''}`}>
+    <Page area="Payment" title={`Receipt ${p.number}`} actions={<>
+      <div className="tabs" role="group" aria-label="Copy">{[['Receipt', false], ['Mini', true]].map(([label, on]) => <button type="button" key={label} aria-pressed={mini === on} onClick={() => setMini(on)}>{label}</button>)}</div>
+      <Button onClick={() => window.print()}><Icon name="print" /> Print</Button></>}>
+      <article className={`paper ${mini ? 'is-receipt is-mini' : ''}`}>
         {p.status === 'reversed' && <div className="stamp">Reversed</div>}
-        <header className="receipt-head"><img src="/logo.svg" alt="" width="56" height="56" /><h2>{COMPANY.name}</h2><p>{p.branch?.name} branch, {p.branch?.address}</p><h3>{p.amount < 0 ? 'Refund' : 'Payment receipt'}</h3></header>
-        <dl className="facts is-list">
-          {[['Receipt', p.number], ['Date', `${dayText(p.day)}, ${timeText(p.createdAt)}`], ['Customer', p.customerName], ['Method', [p.method, p.bank].filter(Boolean).join(', ')], p.invoiceNumber && ['Invoice', p.invoiceNumber], ['Received by', p.staff?.name]].filter(Boolean).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
-          {p.customer && <><div><dt>Balance before</dt><dd><Balance value={p.balanceBefore} /></dd></div><div><dt>Balance after</dt><dd><Balance value={p.balanceAfter} /></dd></div></>}
-        </dl>
-        <div className="grand"><span>Amount</span><strong>{naira(p.amount)}</strong></div><p className="words">{inWords(p.amount)}</p>
+        {mini ? <>
+          <header className="receipt-head"><img src="/logo.svg" alt="" width="56" height="56" /><h2>{COMPANY.name}</h2><p>{p.branch?.name} branch, {p.branch?.address}</p><h3>{title}</h3></header>
+          <dl className="facts is-list">{facts([['Receipt', p.number], ['Date', when], ['Customer', p.customerName], ['Method', method], p.invoiceNumber && ['Invoice', p.invoiceNumber], ['Received by', p.staff?.name]])}{balances}</dl>
+          <div className="grand"><span>Amount</span><strong>{naira(p.amount)}</strong></div><p className="words">{inWords(p.amount)}</p></> : <>
+          <Letterhead branch={p.branch}><b>{title}</b><span>{p.number}</span><span>{when}</span></Letterhead>
+          <dl className="facts">{facts([['Customer', p.customerName], ['Phone', p.customer?.phone || '-'], ['Customer ID', p.customer?.code || '-'], ['Received by', p.staff?.name]])}</dl>
+          <Table rows={[p]} columns={[{ label: '#', render: () => 1 }, { label: 'Description', render: () => (p.invoiceNumber ? `${p.amount < 0 ? 'Refund' : 'Payment'} for invoice ${p.invoiceNumber}` : `${p.amount < 0 ? 'Refund' : 'Payment'} on account`) }, { label: 'Method', render: () => method }, { label: 'Amount', num: true, render: () => naira(p.amount) }]}
+            footer={<tr><td colSpan={3}>Total</td><td className="num">{naira(p.amount)}</td></tr>} />
+          <p className="words">{inWords(p.amount)}</p>
+          {balances && <dl className="totals">{balances}</dl>}</>}
       </article>
     </Page>
   );

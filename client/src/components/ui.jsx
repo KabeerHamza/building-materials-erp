@@ -17,6 +17,10 @@ export function Page({ area, title, pill, intro, actions, className = '', childr
     </div>
   );
 }
+/** The company heading on printed documents. The children stand on the right: kind, number, date. */
+export const Letterhead = ({ branch, children }) => (
+  <header className="letterhead"><img src="/logo.svg" alt="" width="64" height="64" /><div><h2>{COMPANY.name}</h2><p>{COMPANY.tagline}</p><p>{branch?.name} branch, {branch?.address}, {branch?.state} · {COMPANY.phone}</p></div><div className="doc-no">{children}</div></header>
+);
 /** Names the browser tab, and the file when a document is saved as PDF. */
 export function useTabTitle(title) {
   useEffect(() => { if (!title) return undefined; const was = document.title; document.title = title; return () => { document.title = was; }; }, [title]);
