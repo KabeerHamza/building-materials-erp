@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { dayOf } from '../src/lib/dates.js';
-import { useApp } from './setup.js';
+import { booksBalance, useApp } from './setup.js';
 
 const t = useApp();
 
@@ -75,4 +75,93 @@ test('register cards match the records, and sorting works', async () => {
   expect(body.active.count).toBe(await t.m.Invoice.countDocuments({ status: 'active', kind: { $ne: 'estimate' } }));
   const staff = (await t.admin.get('/api/staff?active=yes')).body;
   expect(staff.total).toBe(staff.counts.active);
+});
+
+test('a stock count saves every row or none, and refuses figures that moved meanwhile', async () => {
+  const store = await t.login('store');
+  const rows = await t.m.Inventory.find({ branch: store.me.branch.id, quantity: { $gt: 5 } }).limit(3).lean();
+  const count = (list, agent = store) => agent.post('/api/stock/count').send({ reason: 'Stock count', rows: list });
+  const now = () => t.m.Inventory.find({ _id: { $in: rows.map((r) => r._id) } }).sort({ _id: 1 }).lean().then((x) => x.map((r) => r.quantity));
+  const ask = (r, counted, was = r.quantity) => ({ id: String(r._id), was, counted });
+
+  const stale = await count([ask(rows[0], 1), ask(rows[1], 2, rows[1].quantity + 1)]);
+  expect(stale.status).toBe(409);
+  expect(stale.body.moved).toEqual([{ id: String(rows[1]._id), quantity: rows[1].quantity }]);
+  expect(await now()).toEqual([...rows].sort((a, b) => String(a._id).localeCompare(String(b._id))).map((r) => r.quantity));
+
+  expect((await count([ask(rows[0], 1), ask(rows[1], 0)])).body.updated).toBe(2);
+  expect(await t.qty(rows[1])).toBe(0);
+  const move = await t.m.StockMove.findOne({ product: rows[1].product, branch: rows[1].branch }).sort({ _id: -1 }).lean();
+  expect(move).toMatchObject({ type: 'Correction', delta: -rows[1].quantity, quantityAfter: 0, reason: 'Stock count' });
+  const elsewhere = await t.m.Inventory.findOne({ branch: { $ne: store.me.branch.id } }).lean();
+  expect((await count([ask(elsewhere, 1)])).status).toBe(404);
+  expect((await count([ask(rows[2], 1)], t.cashier)).status).toBe(403);
+  // Two people save the same row at once: only one of them wins.
+  const both = await Promise.all([count([ask(rows[2], 1)]), count([ask(rows[2], 2)], t.admin)]);
+  expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+  expect(await booksBalance()).toEqual([]);
+});
+
+test('the product register counts what this branch has never had', async () => {
+  const group = await t.m.ProductGroup.findOne().lean();
+  const before = (await t.admin.get('/api/products/summary')).body;
+  const made = await t.admin.post('/api/products').send({ name: 'Brand new widget', group: String(group._id) });
+  expect(made.body.code).toBe(before.next);
+  const after = (await t.admin.get('/api/products/summary')).body;
+  expect(after).toMatchObject({ all: before.all + 1, never: before.never + 1, here: before.here });
+  const tab = async (name) => (await t.admin.get(`/api/products?tab=${name}&stock=1&limit=1`)).body;
+  expect([(await tab('never')).total, (await tab('here')).total, (await tab('inactive')).total]).toEqual([after.never, after.here, after.inactive]);
+  expect((await tab('never')).items[0].stock).toBeNull();
+  expect((await tab('here')).items[0].stock.costPrice).toBeGreaterThan(0);
+  expect((await t.cashier.get('/api/products?tab=here&stock=1&limit=1')).body.items[0].stock).not.toHaveProperty('costPrice');
+});
+
+test('stock movement cards match the rows', async () => {
+  const { stats, total } = (await t.admin.get('/api/stock-moves?limit=1')).body;
+  const moves = await t.m.StockMove.find().lean();
+  expect(total).toBe(moves.length);
+  expect(stats.in - stats.out).toBe(moves.reduce((s, m) => s + m.delta, 0));
+  expect(Object.values(stats.types).reduce((a, b) => a + b, 0)).toBe(stats.all);
+  expect((await t.admin.get('/api/stock-moves?limit=1&tab=Correction')).body.total).toBe(stats.types.Correction);
+  const supplies = (await t.admin.get('/api/stock-moves?type=Supply&limit=200')).body;
+  expect(supplies.total).toBe(stats.types.Supply);
+  expect(supplies.items.every((m) => m.type === 'Supply')).toBe(true);
+  const store = (await (await t.login('store')).get('/api/stock-moves?limit=1')).body;
+  expect(store.stats).not.toHaveProperty('value');
+  const code = supplies.items[0].product.code;
+  expect((await t.admin.get(`/api/stock-moves?type=Supply&q=${code}`)).body.items.every((m) => m.product.code === code)).toBe(true);
+});
+
+test('sales lines add up to the sales summary', async () => {
+  const dates = 'from=2000-01-01&to=2099-01-01';
+  const { totals } = (await t.admin.get(`/api/reports/sales-summary?${dates}`)).body;
+  const { items, total } = (await t.admin.get(`/api/reports/sales-lines?${dates}&limit=5000`)).body;
+  const sum = (key) => items.reduce((s, r) => s + r[key], 0);
+  expect({ lines: total, qty: sum('qty'), amount: sum('amount'), profit: sum('profit') }).toEqual({ lines: totals.lines, qty: totals.qty, amount: totals.amount, profit: totals.profit });
+  expect((await t.admin.get(`/api/reports/sales-lines?${dates}&tab=below`)).body.total).toBe(totals.below);
+  expect((await t.cashier.get(`/api/reports/sales-lines?${dates}`)).status).toBe(403);
+});
+
+test('partner debits and the combined partner ledger', async () => {
+  const partner = await t.newCustomer(0, 'partner');
+  const before = (await t.admin.get('/api/partners/debits')).body;
+  expect((await t.admin.post('/api/partners/debit').send({ customerId: partner._id, amount: 4500, description: 'Paid for sand' })).status).toBe(201);
+  const after = (await t.admin.get('/api/partners/debits')).body;
+  expect(after.today).toEqual({ n: before.today.n + 1, total: before.today.total + 4500 });
+  expect(after.items[0]).toMatchObject({ customer: { name: partner.name }, delta: -4500, note: 'Paid for sand' });
+  expect((await t.cashier.get('/api/partners/debits')).status).toBe(403);
+  const all = (await t.admin.get('/api/partners/ledger')).body;
+  expect(all.entries.some((e) => e.customer.code === partner.code && e.type === 'Debit')).toBe(true);
+  const partners = await t.m.Customer.find({ type: 'partner' }).lean();
+  expect(all).toMatchObject({ partners: partners.length, balance: partners.reduce((s, p) => s + p.balance, 0) });
+  expect((await t.cashier.get('/api/partners/ledger')).status).toBe(403);
+});
+
+test('one product group moves between storekeeper groups, and renaming keeps the members', async () => {
+  const group = await t.m.ProductGroup.findOne({ storeGroup: { $ne: null } }).lean();
+  const put = (path, body, agent = t.admin) => agent.put(path).send(body);
+  expect((await put(`/api/store-groups/${group.storeGroup}`, { name: 'Renamed store' })).status).toBe(200);
+  expect(String((await t.m.ProductGroup.findById(group._id)).storeGroup)).toBe(String(group.storeGroup));
+  expect((await put(`/api/product-groups/${group._id}/store-group`, { storeGroup: null })).body.storeGroup).toBeNull();
+  expect((await put(`/api/product-groups/${group._id}/store-group`, { storeGroup: String(group.storeGroup) }, t.cashier)).status).toBe(403);
 });

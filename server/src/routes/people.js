@@ -7,7 +7,7 @@ import { codeNumber } from '../lib/numbers.js';
 import { debitPartner } from '../lib/sales.js';
 import { dayOf } from '../lib/dates.js';
 import { unitOfWork } from '../lib/uow.js';
-import { Branch, Customer, LedgerEntry, Role, Staff } from '../models/index.js';
+import { Branch, Customer, LedgerEntry, Payment, Role, Staff } from '../models/index.js';
 import { ALL_KEYS, PERMISSIONS } from '../permissions.js';
 import { hashPassword, passwordRule } from './auth.js';
 
@@ -69,20 +69,50 @@ people.post('/partners/debit', can('own.debit'), async (req, res) => {
   res.status(201).json(await debitPartner(req.staff, body));
 });
 
+people.get('/partners/debits', can('own.debit'), async (req, res) => {
+  const base = { type: 'Debit', status: 'active' };
+  const filter = { ...base };
+  if (str(req.query.q)) filter.$or = [{ customer: { $in: await Customer.distinct('_id', { type: 'partner', ...searchFilter(req.query.q, ['name', 'code']) }) } }, searchFilter(req.query.q, ['ref', 'note'])];
+  if (req.query.tab === 'today') filter.day = dayOf();
+  const sum = (day) => LedgerEntry.aggregate([{ $match: { ...base, day } }, { $group: { _id: null, n: { $sum: 1 }, total: { $sum: { $multiply: ['$delta', -1] } } } }]).then(([r]) => ({ n: r?.n ?? 0, total: r?.total ?? 0 }));
+  const [list, all, today, month, partners] = await Promise.all([
+    paginate(LedgerEntry, filter, req.query, { sortable: ['day', 'ref', 'note', 'delta'], populate: [{ path: 'customer', select: 'name code' }, { path: 'branch', select: 'name' }, { path: 'staff', select: 'name' }] }),
+    LedgerEntry.countDocuments(base), sum(dayOf()), sum({ $gte: `${dayOf().slice(0, 8)}01` }), Customer.countDocuments({ type: 'partner' }),
+  ]);
+  res.json({ ...list, all, today, month, partners });
+});
+
+const LEDGER_PEOPLE = [{ path: 'staff', select: 'name' }, { path: 'branch', select: 'name' }, { path: 'invoice', select: 'paidAtSale total kind' }];
+/** Adds the receipt of each payment, so a statement can link to it. */
+async function withReceipts(entries) {
+  const receipts = await Payment.find({ number: { $in: entries.filter((e) => e.type === 'Payment').map((e) => e.ref) } }).select('number invoiceNumber').lean();
+  const byNumber = new Map(receipts.map((p) => [p.number, p]));
+  return entries.map((e) => (byNumber.has(e.ref) ? { ...e, receipt: byNumber.get(e.ref)._id, paidFor: byNumber.get(e.ref).invoiceNumber } : e));
+}
+/** Every partner's entries for a period in one list. */
+people.get('/partners/ledger', can('partner.ledger'), async (req, res) => {
+  const partners = await Customer.find({ type: 'partner' }).select('balance').lean();
+  const range = dayRange(req.query);
+  const filter = { customer: { $in: partners.map((p) => p._id) }, status: 'active', ...(range && { day: range }), ...(isId(req.query.branch) && { branch: req.query.branch }) };
+  const entries = await LedgerEntry.find(filter).sort({ _id: 1 }).limit(5000).populate([...LEDGER_PEOPLE, { path: 'customer', select: 'name code' }]).lean();
+  res.json({ partners: partners.length, balance: partners.reduce((sum, p) => sum + p.balance, 0), entries: await withReceipts(entries), reversed: [] });
+});
 people.get('/customers/:id/ledger', can('report.ledger', 'partner.ledger'), async (req, res) => {
   const customer = await Customer.findById(req.params.id).lean();
   if (!customer) throw notFound('Customer not found.');
   mayUseLedger(req, customer.type);
   const range = dayRange(req.query);
   const base = { customer: customer._id, status: 'active' };
-  const entries = await LedgerEntry.find({ ...base, ...(range && { day: range }) }).sort({ seq: 1 }).limit(5000).populate('staff', 'name').lean();
+  const inRange = range ? { day: range } : {};
+  const [entries, cancelled] = await Promise.all([base, { ...base, status: 'cancelled' }].map((filter) => LedgerEntry.find({ ...filter, ...inRange }).sort({ seq: 1 }).limit(5000).populate(LEDGER_PEOPLE).lean()));
   const before = range?.$gte ? await LedgerEntry.findOne({ ...base, day: { $lt: range.$gte } }).sort({ seq: -1 }).lean() : null;
   // Balances are re-run over the active rows, so a cancelled entry in the middle never shows as a gap.
   let running = before ? before.balanceAfter : 0;
   if (entries.length) running = entries[0].balanceBefore;
   const opening = running;
   for (const e of entries) { e.balanceBefore = running; running += e.delta; e.balanceAfter = running; }
-  res.json({ customer, opening, closing: running, entries });
+  const here = (e) => !isId(req.query.branch) || String(e.branch?._id) === req.query.branch;   // filtered last, so the balances stay whole
+  res.json({ customer, opening, closing: running, entries: await withReceipts(entries.filter(here)), reversed: cancelled.filter(here) });
 });
 function mayUseLedger(req, type) {
   const key = type === 'partner' ? 'partner.ledger' : 'report.ledger';

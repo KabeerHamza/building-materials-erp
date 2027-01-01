@@ -12,4 +12,6 @@ export async function dailyNumber(prefix = '', day = dayOf()) {
   const stamp = day.slice(2).replaceAll('-', '');
   return `${prefix}${stamp}${pad(await next(`${prefix || 'I'}:${stamp}`), 3)}`;
 }
+/** The code the next record will most likely get, for display only. */
+export const peekCode = async (prefix, width = 4) => `${prefix}${pad(((await Counter.findById(`code:${prefix}`).lean())?.n ?? 0) + 1, width)}`;
 export const codeNumber = async (prefix, width = 4) => `${prefix}${pad(await next(`code:${prefix}`), width)}`;

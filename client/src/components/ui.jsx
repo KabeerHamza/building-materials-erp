@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { useDeferredValue, useEffect, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { api, query } from '../lib/api.js';
-import { balanceText, naira, num, ranges, toKobo, typeMoney } from '../lib/format.js';
+import { COMPANY, balanceText, dayText, naira, num, ranges, toKobo, today, typeMoney } from '../lib/format.js';
 
 export function Page({ area, title, pill, intro, actions, children }) {
   return (
@@ -22,12 +23,14 @@ export const Card = ({ title, intro, children, className = '', ...rest }) => (
 export const Stats = ({ items }) => (
   <div className="stats">{items.map(([label, value, note, feature]) => <div key={label} className={feature ? 'is-feature' : ''}><span>{label}<i aria-hidden="true" /></span><strong>{value}</strong><small>{note}</small></div>)}</div>
 );
-/** Tabs are [key, label, count]. Extra filters go in `filters`, on a second row. */
-export function Register({ tabs, tab, onTab, search, placeholder, filters, children }) {
+/** Tabs are [key, label, count]. Extra filters go in `filters`, on a second row. `tools` stay at the top of the screen while the list scrolls. */
+export function Register({ tabs, tab, onTab, search, placeholder, filters, note, tools, className = '', children }) {
   return (
-    <section className="register">
+    <section className={`register ${tools ? 'has-tools' : ''} ${className}`}>
+      {tools && <div className="tool-bar no-print">{tools}</div>}
       <div className="register-bar no-print">
         {tabs && <div className="tabs" role="group" aria-label="Show">{tabs.map(([key, label, count]) => <button type="button" key={key} aria-pressed={tab === key} onClick={() => onTab(key)}>{label}{count !== undefined && <span>{num(count)}</span>}</button>)}</div>}
+        {note && <span className="register-note">{note}</span>}
         {search && <SearchBox value={search.text} onChange={search.setText} placeholder={placeholder} />}
       </div>
       {filters && <div className="toolbar register-filters no-print">{filters}</div>}
@@ -164,15 +167,50 @@ export function ListTable({ list, ...table }) {
   return (
     <div className={isPlaceholderData ? 'is-stale' : ''}>
       <Table rows={data.items} sort={list.sort} onSort={list.setSort} {...table} />
-      <nav className="pager no-print" aria-label="Pages">
-        <span>{num(data.total)} {data.total === 1 ? 'record' : 'records'}</span>
-        <button type="button" className="icon-btn" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /></button>
-        <span>Page {page} of {pages}</span>
-        <button type="button" className="icon-btn" aria-label="Next page" disabled={page >= pages} onClick={() => setPage(page + 1)}><ChevronRight size={16} /></button>
-      </nav>
+      <Pager total={data.total} page={page} pages={pages} onPage={setPage} />
     </div>
   );
 }
+
+/**
+ * For lists that arrive whole: searches, sorts and pages on this screen. A column's `sort` names the field.
+ * While printing, every row is on the page.
+ */
+export function LocalTable({ rows, search, fields = [], columns, size = 50, ...table }) {
+  const [sort, setSort] = useState('');
+  const [at, setAt] = useState({ key: '', page: 1 });
+  const printing = usePrinting();
+  const words = (search?.q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const read = (r, path) => path.split('.').reduce((o, k) => o?.[k], r);
+  let list = words.length ? rows.filter((r) => { const text = fields.map((f) => read(r, f) ?? '').join(' ').toLowerCase(); return words.every((w) => text.includes(w)); }) : rows;
+  if (sort) {
+    const [way, field] = sort[0] === '-' ? [-1, sort.slice(1)] : [1, sort];
+    list = [...list].sort((a, b) => { const [x, y] = [read(a, field) ?? '', read(b, field) ?? '']; return way * (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))); });
+  }
+  const key = `${words.join(' ')}|${sort}|${rows.length}`;
+  const pages = Math.max(1, Math.ceil(list.length / size));
+  const page = at.key === key ? Math.min(at.page, pages) : 1;
+  const shown = printing ? list : list.slice((page - 1) * size, page * size);
+  return <><Table {...table} rows={shown} columns={columns} sort={sort} onSort={setSort} />{pages > 1 && <Pager total={list.length} page={page} pages={pages} onPage={(p) => setAt({ key, page: p })} />}</>;
+}
+function usePrinting() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const start = () => flushSync(() => setOn(true));
+    const end = () => setOn(false);
+    window.addEventListener('beforeprint', start); window.addEventListener('afterprint', end);
+    return () => { window.removeEventListener('beforeprint', start); window.removeEventListener('afterprint', end); };
+  }, []);
+  return on;
+}
+const Pager = ({ total, page, pages, onPage }) => (
+  <nav className="pager no-print" aria-label="Pages">
+    <span>{num(total)} {total === 1 ? 'record' : 'records'}</span>
+    <button type="button" className="icon-btn" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}><ChevronLeft size={16} /></button>
+    <span>Page {page} of {pages}</span>
+    <button type="button" className="icon-btn" aria-label="Next page" disabled={page >= pages} onClick={() => onPage(page + 1)}><ChevronRight size={16} /></button>
+  </nav>
+);
 
 export const SearchBox = ({ value, onChange, placeholder = 'Search', label = placeholder }) => (
   <div className="search"><Search size={16} aria-hidden="true" /><input type="search" aria-label={label} placeholder={placeholder} value={value} maxLength={100} onChange={(e) => onChange(e.target.value)} /></div>
@@ -195,6 +233,24 @@ export function DateRange({ from, to, onChange }) {
     </div>
   );
 }
+
+/** The box above a report: quick dates run it at once, anything else waits for the button. */
+export function ReportForm({ range, onRun, button, disabled, children }) {
+  const [draft, setDraft] = useState(range);
+  const run = (next) => { setDraft(next); if (!disabled) onRun(next); };
+  return (
+    <form className="report-form no-print" onSubmit={(e) => { e.preventDefault(); run(draft); }}>
+      <div className="chips" role="group" aria-label="Quick date range">{ranges().map(([name, a, b]) => <button type="button" key={name} aria-pressed={draft.from === a && draft.to === b} className="chip" onClick={() => run({ from: a, to: b })}>{name}</button>)}</div>
+      {children}
+      <Field label="From" type="date" required value={draft.from} max={draft.to || today()} onChange={(e) => setDraft({ ...draft, from: e.target.value })} />
+      <Field label="To" type="date" required value={draft.to} min={draft.from} onChange={(e) => setDraft({ ...draft, to: e.target.value })} />
+      <Button type="submit" disabled={disabled}><Search size={16} /> {button}</Button>
+    </form>
+  );
+}
+/** The heading that only appears on paper. */
+export const PrintHead = ({ title, children }) => <div className="print-head"><strong>{COMPANY.name} · {title}</strong>{children}</div>;
+export const span = ({ from, to }) => (from === to ? dayText(from) : `${dayText(from)} to ${dayText(to)}`);
 
 export const useBranches = () => useQuery({ queryKey: ['/branches'], queryFn: () => api('/branches'), staleTime: 60000 }).data ?? [];
 export const BranchSelect = ({ value, onChange, all = 'All branches', label = 'Branch' }) => (

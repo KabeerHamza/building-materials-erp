@@ -2,12 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Banknote, Landmark, Plus, Printer, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { Alert, Badge, Balance, BranchSelect, Button, Card, CustomerPicker, DateRange, Dialog, Field, ListTable, MoneyBox, MoneyField, Page, readMoney, ReasonDialog, Register, Saved, Stats, Tick, Two, useList, useSave, useSearch } from '../components/ui.jsx';
+import { Alert, Badge, Balance, BranchSelect, Button, CustomerPicker, DateRange, Dialog, Field, ListTable, MoneyBox, Page, readMoney, ReasonDialog, Register, Saved, Stats, Tick, Two, useList, useSave, useSearch } from '../components/ui.jsx';
 import { api } from '../lib/api.js';
 import { BANKS, COMPANY, dayText, inWords, naira, num, timeText, today } from '../lib/format.js';
 import { useCan, useSession } from '../lib/session.jsx';
-
-const Chosen = ({ customer }) => customer && <p className="is-wide">{customer.code} · {customer.phone || 'no phone'} · Balance <Balance value={customer.balance} /></p>;
 
 const thisMonth = () => ({ from: `${today().slice(0, 8)}01`, to: today() });
 const justToday = () => ({ from: today(), to: today() });
@@ -181,24 +179,47 @@ export function Expenses({ type = '' }) {
   );
 }
 
-export function DebitPartner() {
-  const { busy, error, done, save, fail } = useSave();
+function DebitDialog({ onClose }) {
+  const { busy, error, save, fail } = useSave();
   const [customer, setCustomer] = useState(null);
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const submit = async (e) => {
     e.preventDefault();
     if (!customer) { fail('Select a partner first.'); return; }
-    if (await save(() => api('/partners/debit', { method: 'POST', body: { customerId: customer._id, amount: readMoney(amount), description } }), (x) => `Debit ${x.ref} recorded. New balance: ${naira(x.balanceAfter)}.`)) { setCustomer(null); setAmount(''); setDescription(''); }
+    const entry = await save(() => api('/partners/debit', { method: 'POST', body: { customerId: customer._id, amount: readMoney(amount), description } }));
+    if (entry) onClose({ ...entry, name: customer.name });
   };
   return (
-    <Page area="My Invoice" title="Debit Partner Account" intro="Takes an amount off a partner's balance, for example when you pay them for goods.">
-      <Card className="narrow"><form className="form" onSubmit={submit}>
-        <Alert>{error}</Alert><Alert kind="ok">{done}</Alert>
-        <CustomerPicker type="partner" value={customer} onPick={setCustomer} /><MoneyField required value={amount} onChange={setAmount} /><Chosen customer={customer} />
-        <Field wide label="Reason" required minLength={5} maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} />
-        <div className="form-actions"><Button type="submit" busy={busy}>Debit account</Button></div>
-      </form></Card>
+    <Dialog area="New debit · dated today" title="Debit partner account" intro="It is recorded today under your name and taken off the partner's balance." onClose={() => onClose()}>
+      <form className="form" onSubmit={submit}>
+        <Alert>{error}</Alert>
+        <CustomerPicker type="partner" value={customer} onPick={setCustomer} /><MoneyBox label="Amount" required value={amount} onChange={setAmount} />
+        {customer && <div className="shift is-wide"><div><span>Current balance</span><strong><Balance value={customer.balance} /></strong></div><ArrowRight size={20} aria-hidden="true" /><div><span>After this debit</span><strong><Balance value={customer.balance - readMoney(amount)} /></strong></div></div>}
+        <Field wide label="Description" required minLength={5} maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} />
+        <div className="form-actions"><Button tone="plain" onClick={() => onClose()}>Cancel</Button><Button type="submit" busy={busy}>Debit partner</Button></div>
+      </form>
+    </Dialog>
+  );
+}
+export function DebitPartner() {
+  const search = useSearch();
+  const [tab, setTab] = useState('');
+  const [open, setOpen] = useState(false);
+  const [fresh, setFresh] = useState(null);
+  const list = useList('/partners/debits', { q: search.q, tab });
+  const { all, partners, today: now, month } = list.data ?? {};
+  return (
+    <Page area="My Invoice / Debit partner" title="Debit Partner Account" intro="Debit a partner account. The amount is taken off the partner's balance." actions={<Button onClick={() => setOpen(true)}><Plus size={18} /> Debit partner</Button>}>
+      <Stats items={[['Today', naira(now?.total), `${num(now?.n)} recorded today`], ['This month', naira(month?.total), `${num(month?.n)} recorded this month`], ['Partners', num(partners), 'Partner accounts'], ['Listed', num(list.data?.total), 'Partner debits, newest first', true]]} />
+      {fresh && <Saved title="Partner debited" onClose={() => setFresh(null)}>{naira(-fresh.delta)} taken off {fresh.name}. Reference {fresh.ref}. New balance: <Balance value={fresh.balanceAfter} />.</Saved>}
+      <Register tab={tab} onTab={setTab} tabs={[['', 'All', all], ['today', 'Today', now?.n]]} search={search} placeholder="Search partner, description, reference...">
+        <ListTable list={list} empty="No partner debits match." rowClass={(r) => (r._id === fresh?._id ? 'is-new' : '')} columns={[
+          { label: 'Date', sort: 'day', render: (r) => <Two top={dayText(r.day)} sub={timeText(r.createdAt)} /> }, { label: 'Reference', sort: 'ref', render: (r) => r.ref }, { label: 'Partner', render: (r) => <Two top={r.customer?.name} sub={r.customer?.code} /> },
+          { label: 'Amount', sort: 'delta', num: true, render: (r) => <b>{naira(-r.delta)}</b> }, { label: 'Description', sort: 'note', render: (r) => r.note }, { label: 'Branch', render: (r) => r.branch?.name }, { label: 'Approved by', render: (r) => r.staff?.name },
+        ]} />
+      </Register>
+      {open && <DebitDialog onClose={(entry) => { setOpen(false); if (entry) setFresh(entry); }} />}
     </Page>
   );
 }

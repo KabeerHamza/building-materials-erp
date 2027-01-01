@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { AppError, forbidden } from './errors.js';
 
@@ -57,10 +58,16 @@ export const branchScope = (req) => {
   return isId(req.query.branch) ? { branch: req.query.branch } : {};
 };
 
+/** The same scope for an aggregate, which does not turn text into ids by itself. */
+export const branchMatch = (req) => toIds(branchScope(req));
+export const toIds = (filter) => Object.fromEntries(Object.entries(filter).map(([k, value]) => [k, isId(String(value)) ? new mongoose.Types.ObjectId(String(value)) : value]));
+/** One store: the one an administrator asked for, otherwise the signed-in person's own. */
+export const storeOf = (req) => branchMatch(req).branch ?? req.staff.branch._id;
+
 const label = (path) => String(path.at(-1) ?? 'entry').replace(/([A-Z])/g, ' $1').replace(/ Id$/, '').toLowerCase();
 
 export function errorHandler(err, req, res, next) {   // eslint-disable-line no-unused-vars
-  if (err instanceof AppError) return res.status(err.status).json({ error: err.message });
+  if (err instanceof AppError) return res.status(err.status).json({ ...err.details, error: err.message });
   if (err instanceof z.ZodError) {
     const issue = err.issues[0];
     return res.status(400).json({ error: `Check the ${label(issue.path)}: ${issue.message}` });

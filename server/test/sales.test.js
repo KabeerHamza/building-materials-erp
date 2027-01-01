@@ -60,7 +60,7 @@ test('if one line is short at checkout, nothing is changed and the cart is kept'
     await t.cashier.post('/api/cart').send({ ...who, product: row.product, branch: row.branch, qty: 5, price: row.sellPrice });
   }
   const last = rows.toSorted((a, b) => `${a.product}`.localeCompare(`${b.product}`)).at(-1);
-  await t.admin.post(`/api/stock/${last._id}/adjust`).send({ delta: 2 - last.quantity, reason: 'Water damage' });
+  await t.admin.post('/api/stock/count').send({ reason: 'Water damage', rows: [{ id: last._id, was: last.quantity, counted: 2 }] });
   const res = await t.cashier.post('/api/invoices').send(who);
   expect(res.status).toBe(409);
   expect(res.body.error).toContain('only 2 in stock');

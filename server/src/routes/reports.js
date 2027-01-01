@@ -1,14 +1,12 @@
 import { Router } from 'express';
-import mongoose from 'mongoose';
 import { dayOf } from '../lib/dates.js';
 import { bad, forbidden } from '../lib/errors.js';
-import { branchScope, can, dayRange, isAdmin } from '../lib/http.js';
+import { branchMatch, can, dayRange, isAdmin, searchFilter, sortFrom } from '../lib/http.js';
 import * as models from '../models/index.js';
 
 const { Customer, Inventory, Invoice, LedgerEntry, Payment, Product } = models;
 export const reports = Router();
 const SALES = ['regular', 'walkin', 'partner'];
-const oid = (scope) => (scope.branch ? { branch: new mongoose.Types.ObjectId(String(scope.branch)) } : {});
 const needRange = (req) => dayRange(req.query) ?? { $gte: dayOf(), $lte: dayOf() };
 
 reports.get('/dashboard', async (req, res) => {
@@ -22,7 +20,7 @@ reports.get('/dashboard', async (req, res) => {
 });
 
 reports.get('/reports/sales-summary', can('audit.summary'), async (req, res) => {
-  const match = { ...oid(branchScope(req)), day: needRange(req), status: 'active', kind: { $in: SALES } };
+  const match = { ...branchMatch(req), day: needRange(req), status: 'active', kind: { $in: SALES } };
   const profit = { $multiply: ['$lines.qty', { $subtract: ['$lines.price', '$lines.costPrice'] }] };
   const [result] = await Invoice.aggregate([
     { $match: match },
@@ -30,18 +28,39 @@ reports.get('/reports/sales-summary', can('audit.summary'), async (req, res) => 
       products: [{ $unwind: '$lines' }, { $group: {
         _id: '$lines.product', name: { $first: '$lines.name' }, description: { $first: '$lines.description' },
         qty: { $sum: '$lines.qty' }, amount: { $sum: '$lines.amount' }, profit: { $sum: profit },
-      } }, { $sort: { amount: -1, _id: 1 } }],
+      } }, { $sort: { amount: -1, _id: 1 } }, { $limit: 1000 }],
+      sums: [{ $unwind: '$lines' }, { $group: { _id: null, lines: { $sum: 1 }, qty: { $sum: '$lines.qty' }, profit: { $sum: profit }, below: { $sum: { $cond: [{ $lt: ['$lines.price', '$lines.costPrice'] }, 1, 0] } } } }],
       days: [{ $group: { _id: '$day', invoices: { $sum: 1 }, amount: { $sum: '$total' } } }, { $sort: { _id: 1 } }],
       kinds: [{ $group: { _id: '$kind', invoices: { $sum: 1 }, amount: { $sum: '$total' } } }],
     } },
   ]);
   const add = (rows, key) => rows.reduce((sum, r) => sum + r[key], 0);
-  res.json({ ...result, totals: { invoices: add(result.days, 'invoices'), amount: add(result.days, 'amount'), profit: add(result.products, 'profit') } });
+  const { sums: [{ lines = 0, qty = 0, profit: earned = 0, below = 0 } = {}], ...rest } = result;
+  res.json({ ...rest, totals: { invoices: add(result.days, 'invoices'), amount: add(result.days, 'amount'), profit: earned, lines, qty, below } });
+});
+
+/** Every line sold, with its profit. Printing asks for the whole list, so the page size may be large. */
+reports.get('/reports/sales-lines', can('audit.summary'), async (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 1), 5000);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const diff = { $subtract: ['$lines.price', '$lines.costPrice'] };
+  const [result] = await Invoice.aggregate([
+    { $match: { ...branchMatch(req), day: needRange(req), status: 'active', kind: { $in: SALES } } },
+    { $unwind: '$lines' },
+    { $project: { _id: 0, invoice: '$_id', number: 1, day: 1, customerName: 1, staff: 1, name: '$lines.name', description: '$lines.description', branch: '$lines.branchName',
+      cost: '$lines.costPrice', price: '$lines.price', qty: '$lines.qty', amount: '$lines.amount', diff, profit: { $multiply: ['$lines.qty', diff] } } },
+    { $match: { ...searchFilter(req.query.q, ['number', 'name', 'description', 'customerName', 'branch']), ...(req.query.tab === 'below' && { diff: { $lt: 0 } }) } },
+    { $facet: { count: [{ $count: 'n' }], items: [
+      { $sort: { ...sortFrom(req.query, ['number', 'name', 'cost', 'price', 'diff', 'qty', 'amount', 'profit'], { number: -1 }), name: 1 } }, { $skip: (page - 1) * limit }, { $limit: limit },
+      { $lookup: { from: 'staffs', localField: 'staff', foreignField: '_id', as: 'staff' } }, { $set: { staff: { $first: '$staff.name' } } },
+    ] } },
+  ], { allowDiskUse: true });
+  res.json({ items: result.items, total: result.count[0]?.n ?? 0, page, limit });
 });
 
 reports.get('/reports/stock-worth', can('report.worth'), async (req, res) => {
   res.json(await Inventory.aggregate([
-    { $match: oid(branchScope(req)) },
+    { $match: branchMatch(req) },
     { $lookup: { from: 'products', localField: 'product', foreignField: '_id', as: 'p' } }, { $unwind: '$p' },
     { $lookup: { from: 'productgroups', localField: 'p.group', foreignField: '_id', as: 'g' } }, { $unwind: '$g' },
     { $group: { _id: '$g._id', name: { $first: '$g.name' }, products: { $sum: 1 }, quantity: { $sum: '$quantity' },
@@ -55,7 +74,7 @@ reports.get('/reports/daily-balances', can('payment.balances'), async (req, res)
   const { $gte: day } = needRange(req);
   if (!day) throw bad('Choose a date.');
   res.json(await LedgerEntry.aggregate([
-    { $match: { ...oid(branchScope(req)), day, status: 'active' } }, { $sort: { seq: 1 } },
+    { $match: { ...branchMatch(req), day, status: 'active' } }, { $sort: { seq: 1 } },
     { $group: { _id: '$customer', opening: { $first: '$balanceBefore' }, closing: { $last: '$balanceAfter' },
       charged: { $sum: { $cond: [{ $lt: ['$delta', 0] }, { $multiply: ['$delta', -1] }, 0] } }, credited: { $sum: { $cond: [{ $gt: ['$delta', 0] }, '$delta', 0] } } } },
     { $lookup: { from: 'customers', localField: '_id', foreignField: '_id', as: 'c' } }, { $unwind: '$c' },

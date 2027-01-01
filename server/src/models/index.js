@@ -53,7 +53,7 @@ export const LedgerEntry = model('LedgerEntry', new Schema({
   delta: money, balanceBefore: money, balanceAfter: money,
   status: { type: String, enum: ['active', 'cancelled'], default: 'active' },
   staff: ref('Staff'), branch: ref('Branch'), day,
-}, stamped).index({ customer: 1, seq: 1 }, { unique: true }).index({ day: 1, customer: 1 }));
+}, stamped).index({ customer: 1, seq: 1 }, { unique: true }).index({ day: 1, customer: 1 }).index({ type: 1, day: 1 }));
 
 export const StoreGroup = model('StoreGroup', new Schema({ name: { ...text(true), unique: true }, sort: { type: Number, default: 0 } }, stamped));
 
@@ -80,7 +80,7 @@ export const StockMove = model('StockMove', new Schema({
   delta: count, quantityAfter: count,
   ref: text(), reason: text(), costPrice: Number, sellPrice: Number,
   staff: ref('Staff'), day,
-}, stamped).index({ product: 1, _id: -1 }).index({ type: 1, day: 1 }));
+}, stamped).index({ product: 1, _id: -1 }).index({ type: 1, day: 1 }).index({ day: 1 }));
 
 /** Unfinished sales. The unique index means a product in a store is in one cart at a time. */
 export const CartLine = model('CartLine', new Schema({
